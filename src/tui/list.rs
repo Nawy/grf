@@ -1,0 +1,164 @@
+//! The list of apps or registry entries: folding and selecting.
+
+use ratatui::crossterm::event::KeyCode;
+
+use super::review::scrolled;
+use crate::records::{Record, Root, Section, Tool};
+
+pub struct List {
+    pub tool: Tool,
+    pub records: Vec<Record>,
+    selected: Vec<bool>,
+    folded: Vec<Section>,
+    pub rows: Vec<Row>,
+    pub cursor: usize,
+    /// First visible row.
+    pub offset: usize,
+    /// Rows that fit on screen, as of the last drawing.
+    height: usize,
+    /// Why the last key did not work.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Section(Section),
+    /// Index into the records.
+    Record(usize),
+}
+
+impl List {
+    /// `records` are in display order.
+    pub fn new(tool: Tool, records: Vec<Record>) -> List {
+        let mut list = List {
+            tool,
+            selected: vec![false; records.len()],
+            records,
+            // Hundreds of harmless names would bury everything else.
+            folded: vec![Section::History],
+            rows: Vec::new(),
+            cursor: 0,
+            offset: 0,
+            height: 1,
+            error: None,
+        };
+        list.rebuild();
+        list
+    }
+
+    pub fn key(&mut self, code: KeyCode) {
+        self.error = None;
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_to(self.cursor.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.move_to(self.cursor + 1),
+            KeyCode::PageUp => self.move_to(self.cursor.saturating_sub(self.height)),
+            KeyCode::PageDown => self.move_to(self.cursor + self.height),
+            KeyCode::Home => self.move_to(0),
+            KeyCode::End => self.move_to(self.rows.len()),
+            KeyCode::Right | KeyCode::Char('l') => self.set_folded(false),
+            KeyCode::Left | KeyCode::Char('h') => self.set_folded(true),
+            KeyCode::Enter => {
+                if let Some(Row::Section(section)) = self.current() {
+                    self.set_folded(!self.is_folded(section));
+                }
+            }
+            KeyCode::Char(' ') => match self.current() {
+                Some(Row::Section(section)) => self.toggle(|record| record.section == section),
+                Some(Row::Record(index)) if self.is_removable(index) => {
+                    self.selected[index] = !self.selected[index];
+                }
+                _ => {}
+            },
+            KeyCode::Char('a') => {
+                // Not what is folded away: nobody should select that without seeing it.
+                let folded = self.folded.clone();
+                self.toggle(|record| !folded.contains(&record.section));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn current(&self) -> Option<Row> {
+        self.rows.get(self.cursor).copied()
+    }
+
+    pub fn is_folded(&self, section: Section) -> bool {
+        self.folded.contains(&section)
+    }
+
+    pub fn is_removable(&self, index: usize) -> bool {
+        self.records[index].section.info().removable
+    }
+
+    pub fn is_selected(&self, index: usize) -> bool {
+        self.selected[index]
+    }
+
+    pub fn selected(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter().zip(&self.selected).filter(|(_, selected)| **selected).map(|(r, _)| r)
+    }
+
+    /// How many of a section are selected, and how many there are.
+    pub fn count(&self, section: Section) -> (usize, usize) {
+        let all = self.records.iter().filter(|record| record.section == section).count();
+        (self.selected().filter(|record| record.section == section).count(), all)
+    }
+
+    /// Selected ones that only an administrator can remove.
+    pub fn restricted(&self) -> usize {
+        self.selected().filter(|record| record.place.root == Root::Machine).count()
+    }
+
+    /// Scrolls so that the cursor is visible in `height` rows.
+    pub fn fit(&mut self, height: usize) {
+        self.height = height.max(1);
+        self.offset = scrolled(self.offset, self.cursor, self.height, self.rows.len());
+    }
+
+    fn move_to(&mut self, row: usize) {
+        self.cursor = row.min(self.rows.len().saturating_sub(1));
+    }
+
+    fn set_folded(&mut self, folded: bool) {
+        let section = match self.current() {
+            Some(Row::Section(section)) => section,
+            // From inside a section, left goes to its title first.
+            Some(Row::Record(index)) if folded => {
+                let title = Row::Section(self.records[index].section);
+                self.move_to(self.rows.iter().position(|row| *row == title).unwrap_or(0));
+                return;
+            }
+            _ => return,
+        };
+        self.folded.retain(|other| *other != section);
+        if folded {
+            self.folded.push(section);
+        }
+        // Rows above the cursor do not change, so it stays on the same item.
+        self.rebuild();
+    }
+
+    /// Selects everything that may be removed, or clears it if all of it is selected.
+    fn toggle(&mut self, shown: impl Fn(&Record) -> bool) {
+        let which: Vec<usize> = (0..self.records.len())
+            .filter(|&index| self.is_removable(index) && shown(&self.records[index]))
+            .collect();
+        let all = which.iter().all(|&index| self.selected[index]);
+        for index in which {
+            self.selected[index] = !all;
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.rows.clear();
+        for (index, record) in self.records.iter().enumerate() {
+            if index == 0 || self.records[index - 1].section != record.section {
+                self.rows.push(Row::Section(record.section));
+            }
+            if !self.folded.contains(&record.section) {
+                self.rows.push(Row::Record(index));
+            }
+        }
+        self.move_to(self.cursor);
+    }
+}

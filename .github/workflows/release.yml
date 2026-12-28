@@ -1,0 +1,102 @@
+# Every push to main is checked. If the version in Cargo.toml has no release yet, the
+# packages of this very run are published as one.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One after the other, and never stopped halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Is the version new?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      is_new: ${{ steps.version.outputs.is_new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$tags"; then is_new=false; else is_new=true; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_new=$is_new" >> "$GITHUB_OUTPUT"
+          echo "$tag, new: $is_new" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish
+    needs: [checks, version]
+    if: needs.version.outputs.is_new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release and its tag
+      id-token: write # signs where the packages come from
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: grf-windows-*
+          path: dist
+          merge-multiple: true
+      - name: Add checksums and the installer
+        run: |
+          cp install.ps1 dist/
+          cd dist
+          sha256sum grf-windows-x64.zip grf-windows-arm64.zip > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "grf $TAG" --generate-notes
+
+  try:
+    name: Install it like a user (${{ matrix.os }})
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Install with Windows PowerShell
+        shell: powershell
+        run: &install |
+          $ErrorActionPreference = 'Stop'
+          irm "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/install.ps1" | iex
+          $found = grf --version
+          if ("v$($found.Split(' ')[1])" -ne $env:TAG) { throw "expected $env:TAG, got $found" }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (@($path -split ';' -like '*\Programs\grf').Count -ne 1) { throw "wrong search path: $path" }
+      - name: Update with PowerShell 7
+        shell: pwsh
+        run: *install

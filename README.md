@@ -1,0 +1,193 @@
+# grf
+
+[![Release](https://github.com/Nawy/grf/actions/workflows/release.yml/badge.svg)](https://github.com/Nawy/grf/actions/workflows/release.yml) [![Latest version](https://img.shields.io/github/v/release/Nawy/grf)](https://github.com/Nawy/grf/releases/latest)
+
+Get rid of it: a fast disk cleaner for Windows 10 and 11. It finds garbage, files you forgot about, broken apps, what apps left behind and dead registry entries, and shows what it will remove before it removes anything.
+
+```text
+  All 552.42 GB   L1 Safe 0 B   L2 Caution 242.67 GB   L3 Review 309.76 GB
+ ────────────────────────────────────────────────────────────────────────────
+ ▾ [-] Unused node_modules                        1,527,403 files    16.77 GB
+   ▾ [-] D:\Development                           1,527,403 files    16.77 GB
+     ▸ [ ] projects                                 706,705 files     9.05 GB
+     ▸ [x] archive                                  451,114 files     3.26 GB
+ ▸ [ ] Unused Rust build output                     407,757 files   225.90 GB
+ ▸ [ ] Large files                                       83 files   309.75 GB
+```
+
+## Install
+
+In PowerShell, on 64-bit Windows 10 or 11 (x64 or ARM):
+
+```powershell
+irm https://github.com/Nawy/grf/releases/latest/download/install.ps1 | iex
+```
+
+This checks the download, puts `grf.exe` in `%LOCALAPPDATA%\Programs\grf` and adds that folder to your `Path`. Run it again to update.
+
+**By hand:** download the `.zip` from the [latest release](https://github.com/Nawy/grf/releases/latest) and unpack it; `grf.exe` needs nothing else. It is not signed with a paid certificate, so Windows may warn about an unknown publisher. To check that a download was built from this repository, run `gh attestation verify grf-windows-x64.zip --repo Nawy/grf`.
+
+**From source**, with [Rust](https://rustup.rs) 1.88 or later: `cargo install --git https://github.com/Nawy/grf`
+
+## Use
+
+```powershell
+grf                    # choose what to look for, pick a drive, review, clean
+grf D:\Projects        # start with a folder (or a drive: grf D)
+grf --dry-run          # go through all steps, remove nothing
+
+grf apps               # installed apps, broken ones first
+grf leftovers          # files of apps that are gone, grouped by app
+grf registry           # registry entries of programs that are gone
+grf apps --list        # only print the list; also for leftovers and registry
+
+grf scan C:            # report only; --json for scripts
+grf clean C: --dry-run # preview without the interactive screen
+grf clean C: --yes     # remove level 1 without asking
+grf clean C: --level caution
+grf drives
+```
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | Move |
+| `→` `←` `Enter` | Unfold, fold |
+| `Space` | Select a file or a whole folder |
+| `a` | Select or clear everything shown |
+| `Tab` | Garbage only: switch between all items and one level |
+| `d` | Remove the selection, after a confirmation |
+| `i` | Installed apps: show everything the app keeps on the disk |
+| `u` | Files of apps: start the uninstaller of the app |
+
+In the lists of apps, files of apps and registry entries, `r` restarts `grf` as administrator.
+
+Start the terminal as administrator to clean Windows' own folders as well. Without that, `grf` keeps what it may not remove and tells you.
+
+## Garbage and old files
+
+`grf` first asks what to look for. Two of the choices search a drive:
+
+- **Garbage files:** caches, temporary files, unused build output and more, sorted by risk level (below).
+- **Old files:** everything nobody touched since a year you pick with `←` `→`. At first that is this year, so files from this year are fine and older ones are listed.
+
+```text
+ Not touched since 2026-01-01, oldest first   11,878 files in active projects and programs left out
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
+ ▾ [ ] Old files                                              820,281 files   280.50 GB
+   ▸ [ ] D:\Video\Tutorials                                         31 files     5.93 GB  2023-09-10
+     [ ] D:\Video\Untitled.mov                                                55.28 MB  2024-03-18
+   ▸ [ ] D:\Games                                             300,757 files   125.06 GB  2024-12-24
+```
+
+The oldest items are at the top in red and fade to gray towards the date you picked. A folder in which everything is old is one row with the date of its newest file. Searching changes nothing, nothing is selected for you, and removing takes a typed `CONFIRM`.
+
+- **What counts as old:** neither changed nor created on this disk since that date. A file you copied here this year is not old, even if it shows an older modified date.
+- **Left out:** Windows, installed programs, `ProgramData`, `AppData`, dot-folders of users and drives, Windows backups, and single shortcuts.
+- **All or nothing:** a project, Git repository, database, virtual machine or program is listed only if all of it is old. `grf` recognizes these by typical files such as `.git`, `package.json`, an `.exe` or a `.dll`; check anything it cannot know about. Files that are only online count as new.
+
+## Installed apps
+
+Windows keeps a record of every app. If the files are deleted by hand, the record stays, and Windows can neither uninstall the app nor take it off the list. `grf apps` shows all of them with a mark:
+
+| State | Means | Can be removed |
+| --- | --- | --- |
+| ✗ The app is gone | Its folder and its uninstaller are missing | Yes |
+| ✗ Files are gone, the uninstaller is there | Try to uninstall it in Windows first | Yes |
+| ✗ Cannot be uninstalled | The uninstaller is missing. For Windows Installer apps: the copy of the package that it needs | Yes |
+| ? Cannot tell | For example on a drive that is not connected | No |
+| ✓ Working | Uninstall it in Windows | No |
+
+`d` opens a page with the selected apps. Their records and app folders are selected, and you can add their data. The record is saved to a file first (see [Undo](#undo)), and files go to the Recycle Bin.
+
+Windows Installer keeps data of its own about its apps; if a later installation complains about an older version, use Microsoft's [Program Install and Uninstall troubleshooter](https://support.microsoft.com/kb/17588). Apps from the Microsoft Store are not listed.
+
+## Files of apps
+
+`i` on an app shows its folder, settings, logs, caches, shortcuts, crash reports and your own files, such as saved games:
+
+```text
+ Zed  1.26 GB on disk
+ ─────────────────────────────────────────────────────────────────────────────────────
+  ▾     ✓ Zed                                                                  1.26 GB
+            Entry in the list of installed apps
+            App folder                  C:\Users\…\Programs\Zed    284.76 MB  2026-12-20
+            Settings and…ache 93.27 MB  C:\Users\…\Local\Zed      1007.61 MB  2026-12-27
+```
+
+Nothing of a working app can be selected. Press `u` to start its uninstaller; when that is done, press `Enter`, and the page offers what was left behind.
+
+**File leftovers** (`grf leftovers`) shows the same for all apps that are gone, grouped by app, in two parts:
+
+- **Apps that are gone or broken:** the app has a broken record, or Windows remembers a program of it that is missing now.
+- **No app found:** folders that fit no app `grf` knows. They may belong to a portable program, a game or your own work, so this part is folded. Check every one of them.
+
+Only names connect a folder to an app, so `grf` is careful:
+
+- The name has to be the same, apart from version, spaces and punctuation. If anything installed has a similar name, the folder stays. The same goes for programs on the search path, Store apps and folders with a program that the Start menu starts.
+- Folders that a publisher or Windows shares between programs, such as `Adobe` or `Microsoft`, stay if `grf` finds another app in there or another installed app of that publisher.
+- If something in the folder is named like another installed app, it moves to the second part.
+- An app that was used within a month, or whose program is still in there, moves to the second part, because it may be installed elsewhere.
+- Right before removing, everything is searched again. What changed, is a link or is used by a running program stays.
+
+Everything goes to the Recycle Bin. If something is too big for it, Windows asks before deleting it for good; that window may be behind the terminal. Space is free only after you empty the Recycle Bin.
+
+## Registry
+
+Dead entries do not slow Windows down, and Microsoft [advises against registry cleaners](https://support.microsoft.com/kb/2563254), because many remove things by guessing. `grf registry` therefore looks only at places where an entry is of no use without its program:
+
+startup entries · program names for the Run dialog · "Open with" · file types and links · default apps · compatibility settings · the history of programs that once ran
+
+- **Proof, not guesses.** An entry is listed only if it names a full path on a connected local drive and nothing is there. Paths inside Windows, on the network, on USB sticks or without access are never listed. External hard disks look like built-in ones: connect the usual one before you remove entries that point to it. A file type is listed only if every way to open it leads to a missing program.
+- **Never searched:** COM classes, services, drivers, shared DLLs, firewall rules and the data of Windows Installer.
+
+### Undo
+
+Before anything is removed from the registry, it is saved to `%LOCALAPPDATA%\grf\backups`. Without that file nothing is removed. To bring everything from one run back, open its `.reg` file, or as administrator:
+
+```powershell
+reg import "$env:LOCALAPPDATA\grf\backups\registry_2026-12-27_21-50-50.reg"
+```
+
+Nothing is selected at the start. Right before removing, `grf` searches again and keeps what has changed.
+
+## Levels of garbage
+
+| Level | Contains | Selected at start |
+| --- | --- | --- |
+| 1 Safe | Temporary files, Windows Update downloads, browser caches, crash dumps | Yes |
+| 2 Caution | Package caches, `node_modules` and Rust `target` of idle projects, error reports, Delivery Optimization, shader caches | No |
+| 3 Review | `Windows.old`, installer patch cache, disk images and old installers in Downloads, other `.dmp` files, files over 1 GB | No. You have to type `CONFIRM`, and `grf clean` never touches them |
+
+A project is idle when nothing in it has changed for 30 days. Its `node_modules` or `target` is offered only if a lockfile is there to restore it from.
+
+## What keeps your files safe
+
+- **Protected places.** For everything that is deleted for good, Windows, Program Files, boot and recovery folders, page files and registry hives are blocked in the code, on every drive. Only a short list of cache folders inside Windows is exempt.
+- **Only what you saw.** A file that was changed, replaced or created after the scan stays. Folders go only once they are empty.
+- **No detours.** Links are never followed. Each file is opened, checked and deleted through the same handle, so nobody can redirect the delete in between.
+- **Nothing in use.** Open files stay. If a program is using anything in its folder in Temp, or in an old folder with a program in it, the whole folder stays.
+- **Online-only files stay.** Files whose content is only in OneDrive or a similar service are skipped. A synced file that is also on this disk can be offered at level 3; removing it removes the online copy too.
+- **A log of everything.** Each run writes to `%LOCALAPPDATA%\grf\logs`. Without a log nothing is removed, and if writing it fails later, the run stops.
+
+Garbage and old files are removed permanently. Files of apps go to the Recycle Bin, and registry entries are saved first.
+
+## Limits
+
+- If you enter the password of another account to become administrator, `grf` shows the user entries of that account.
+- Apps that only another user of this PC installed are not seen. If you share the PC, check folders in `ProgramData` before you remove them.
+- Local drives only. `grf` does not empty the Recycle Bin or shrink WinSxS.
+- `Windows.old` belongs to a system account, so parts of it may stay even for administrators. Windows' own Disk Cleanup can remove it completely.
+- Sizes count every hard link, so freeing a Rust `target` folder can yield less than shown. The result after cleaning is exact.
+
+## Develop
+
+```powershell
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+Tests that delete only touch fixtures under `target\tmp`, and a registry file of their own in there. One test imports a backup into `HKCU\Software\grf-test-*` and removes it again. The design is in [tasks/plan.md](tasks/plan.md).
+
+### Release
+
+GitHub checks every pull request and every push to `main`. To publish a new version, change `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and push both to `main`. When all checks pass, the release with its packages appears by itself. A push without a new version publishes nothing.
