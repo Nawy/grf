@@ -100,14 +100,15 @@ impl App {
 
     pub(super) fn docker_key(&mut self, code: KeyCode, is_ctrl_c: bool) {
         let Screen::Docker(screen) = &mut self.screen else { return };
-        match (screen, code) {
-            // The run ends after the current item and still shows its result.
-            (DockerScreen::Removing(removing), code) => {
-                if is_ctrl_c || matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
-                    removing.stopping = true;
-                    removing.progress.cancel.store(true, Relaxed);
-                }
+        // The run ends after the current item and still shows its result.
+        if let DockerScreen::Removing(removing) = screen {
+            if is_ctrl_c || matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+                removing.stopping = true;
+                removing.progress.cancel.store(true, Relaxed);
             }
+            return;
+        }
+        match (screen, code) {
             (DockerScreen::Question(_), KeyCode::Esc) => {
                 self.change_screen(|screen| match screen {
                     Screen::Docker(DockerScreen::Question(question)) => {
@@ -117,7 +118,8 @@ impl App {
                 })
             }
             (DockerScreen::Question(question), code) => {
-                if question.is_confirmed_by(code) {
+                let is_confirmed = question.is_confirmed_by(code);
+                if is_confirmed {
                     self.remove_from_docker();
                 }
             }

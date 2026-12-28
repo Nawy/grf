@@ -128,6 +128,25 @@ fn containers_and_volumes_need_the_word() {
 }
 
 #[test]
+fn leaving_while_something_is_removed_only_stops_the_run() {
+    let fixture = Fixture::new();
+    for (code, modifiers) in [
+        (KeyCode::Char('q'), KeyModifiers::NONE),
+        (KeyCode::Esc, KeyModifiers::NONE),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        let (_server, mut app) = open(Server::start(), &fixture, Mode::Delete);
+        press(&mut app, KeyCode::Char('d'));
+        screen_at(&mut app, 110, 30);
+        press(&mut app, KeyCode::Char('y'));
+        app.key(KeyEvent::new(code, modifiers));
+        assert!(!app.quit);
+        assert_shows(&mut app, &["Stopping after the current item"]);
+        wait_for_result(&mut app);
+    }
+}
+
+#[test]
 fn a_dry_run_keeps_everything() {
     let fixture = Fixture::new();
     let (server, mut app) = open(Server::start(), &fixture, Mode::DryRun);
