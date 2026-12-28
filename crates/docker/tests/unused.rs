@@ -99,3 +99,12 @@ fn with_an_image_mounted_into_a_container_no_image_is_listed() {
     let kinds: Vec<_> = unused(usage).iter().map(|item| item.kind).collect();
     assert_eq!(kinds, [Kind::BuildCache, Kind::StoppedContainer, Kind::UnusedVolume]);
 }
+
+#[test]
+fn a_damaged_layer_does_not_hide_everything() {
+    let server = Server::start();
+    let docker = server.connect().unwrap();
+    let before = docker.unused().unwrap();
+    server.damage();
+    assert_eq!(docker.unused().unwrap(), before);
+}

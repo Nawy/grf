@@ -20,6 +20,7 @@ pub struct Server {
 struct State {
     about: Value,
     usage: Value,
+    is_damaged: bool,
     refusals: Vec<(String, u16, String)>,
     requests: Vec<String>,
 }
@@ -31,6 +32,7 @@ impl Server {
         let state = Arc::new(Mutex::new(State {
             about: json!({ "Version": "28.4.0", "ApiVersion": "1.51", "MinAPIVersion": "1.24" }),
             usage: usage(),
+            is_damaged: false,
             refusals: Vec::new(),
             requests: Vec::new(),
         }));
@@ -65,6 +67,11 @@ impl Server {
     /// Changes what Docker says about itself.
     pub fn edit_about(&self, edit: impl FnOnce(&mut Value)) {
         edit(&mut self.state.lock().unwrap().about);
+    }
+
+    /// As if the files of a layer were gone.
+    pub fn damage(&self) {
+        self.state.lock().unwrap().is_damaged = true;
     }
 
     /// Everything but reading, in order.
@@ -122,7 +129,22 @@ impl State {
         }
         match request {
             "GET /version" => (200, self.about.clone()),
+            "GET /system/df" if self.is_damaged => {
+                (500, json!({ "message": "lstat /snapshots/1/fs: no such file or directory" }))
+            }
             "GET /system/df" => (200, self.usage.clone()),
+            "GET /system/df?type=container&type=volume&type=build-cache" => {
+                let mut usage = self.usage.clone();
+                usage["Images"] = Value::Null;
+                (200, usage)
+            }
+            "GET /images/json?shared-size=1" => {
+                let mut images = self.usage["Images"].clone();
+                for image in images.as_array_mut().unwrap() {
+                    image["Containers"] = (-1).into();
+                }
+                (200, images)
+            }
             "POST /build/prune?all=true" => {
                 self.list("BuildCache").retain(|record| record["InUse"] == true);
                 (200, json!({ "CachesDeleted": ["1", "2"], "SpaceReclaimed": 71 }))

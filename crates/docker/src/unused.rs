@@ -155,7 +155,7 @@ impl Docker {
     /// Everything that can be removed, by kind and the largest first. Takes a while if
     /// there are big volumes, because Docker has to measure them.
     pub fn unused(&self) -> Result<Vec<Item>> {
-        let usage: Usage = parse(&self.request("GET", "/system/df")?)?;
+        let usage = self.usage()?;
         let mut items = Vec::new();
         for mut item in usage.unused() {
             if item.kind == Kind::StoppedContainer {
@@ -170,6 +170,21 @@ impl Docker {
         }
         items.sort_by(|a, b| (a.kind, b.size, &a.name).cmp(&(b.kind, a.size, &b.name)));
         Ok(items)
+    }
+
+    fn usage(&self) -> Result<Usage> {
+        match self.request("GET", "/system/df") {
+            // It measures every layer, so a single damaged one makes all of it fail. The
+            // parts still work, and the list of images has all but the total. It does not
+            // count containers, but those are compared by image anyway.
+            Err(Error::Refused { status: 500.., .. }) => {
+                let others = "/system/df?type=container&type=volume&type=build-cache";
+                let mut usage: Usage = parse(&self.request("GET", others)?)?;
+                usage.images = parse(&self.request("GET", "/images/json?shared-size=1")?)?;
+                Ok(usage)
+            }
+            answer => parse(&answer?),
+        }
     }
 
     /// When a container was started and when it ended. Differs if it ran again.
