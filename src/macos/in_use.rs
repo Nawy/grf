@@ -22,15 +22,21 @@ impl InUse {
         // Without waiting for network disks, and names only, each on a line after an `n`.
         let output = Command::new("/usr/sbin/lsof")
             .args(["-w", "-n", "-P", "-b", "-F", "n"])
+            // Otherwise it depends on the terminal which letters are escaped.
+            .env("LC_ALL", "en_US.UTF-8")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output();
         let Ok(output) = output else { return InUse::default() };
+        // A list that was cut off would make files look free.
+        if output.status.code().is_none() {
+            return InUse::default();
+        }
         // It also reports failure if it could not look at some program of another user.
         let lines = output.stdout.split(|byte| *byte == b'\n');
         let paths = lines.filter_map(|line| line.strip_prefix(b"n"));
         let paths = paths.filter(|path| path.starts_with(b"/"));
-        InUse::from_paths(paths.map(|path| PathBuf::from(OsStr::from_bytes(path))))
+        InUse::from_paths(paths.flat_map(names).map(|path| OsStr::from_bytes(&path).into()))
     }
 
     /// At least this program itself is running, so an empty list means that it failed.
@@ -64,9 +70,63 @@ impl InUse {
     }
 }
 
+/// What a name printed by `lsof` can stand for. It escapes what a terminal may not show,
+/// but `^A` can be a control character or just these two.
+fn names(printed: &[u8]) -> Vec<Vec<u8>> {
+    let plain = unescape(printed, false);
+    let with_control = unescape(printed, true);
+    if plain == with_control {
+        vec![plain]
+    } else {
+        vec![plain, with_control]
+    }
+}
+
+fn unescape(printed: &[u8], has_control: bool) -> Vec<u8> {
+    let mut name = Vec::with_capacity(printed.len());
+    let mut rest = printed;
+    while let Some((&first, after)) = rest.split_first() {
+        let hex = |digits: &[u8]| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok();
+        let (byte, length) = match (first, after) {
+            (b'\\', [b'x', high, low, ..]) => match hex(&[*high, *low]) {
+                Some(byte) => (byte, 4),
+                None => (first, 1),
+            },
+            (b'\\', [b'\\', ..]) => (b'\\', 2),
+            (b'\\', [b'b', ..]) => (0x08, 2),
+            (b'\\', [b'f', ..]) => (0x0c, 2),
+            (b'\\', [b'n', ..]) => (b'\n', 2),
+            (b'\\', [b'r', ..]) => (b'\r', 2),
+            (b'\\', [b't', ..]) => (b'\t', 2),
+            (b'^', [letter @ b'?'..=b'_', ..]) if has_control => (letter ^ 0x40, 2),
+            _ => (first, 1),
+        };
+        name.push(byte);
+        rest = &rest[length..];
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusual_names_are_recognized() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let names =
+            ["Übersicht", "a\\b", "a\tb", "a\nb", "a\x1bb", "a^Ab", "a\u{200b}b", "😀", "Icon\r"];
+        let files = names.map(|name| {
+            let path = folder.join(name);
+            (std::fs::File::create(&path).unwrap(), path)
+        });
+        let in_use = InUse::now();
+        for (_open, path) in &files {
+            assert!(in_use.has(path), "{path:?}");
+        }
+        assert!(!in_use.has(&folder.join("other")));
+    }
 
     #[test]
     fn a_folder_is_used_with_anything_in_it() {

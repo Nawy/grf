@@ -106,13 +106,13 @@ macOS asks once whether your terminal may see your documents and the data of oth
 
 | Level | Contains | Selected at start |
 | --- | --- | --- |
-| 1 Safe | Caches of apps and browsers, logs and crash reports older than a week, temporary files older than three days | Yes |
-| 2 Caution | Caches of Homebrew, npm, pip, Cargo, Gradle and others, everything in `~/.cache`, `node_modules` and Rust `target` of idle projects, Xcode DerivedData and device support, indexes of JetBrains IDEs | No |
+| 1 Safe | Caches of apps and browsers, logs and crash reports older than a week, temporary files and folders in which nothing changed for three days | Yes |
+| 2 Caution | Caches of Homebrew, npm, pip, Cargo, Gradle and others, tool caches in `~/.cache`, `node_modules` and Rust `target` of idle projects, Xcode DerivedData and device support, indexes of JetBrains IDEs | No |
 | 3 Review | Xcode archives, iPhone and iPad backups, installers in Downloads, files over 1 GB | No. You have to type `CONFIRM`, and `grf clean` never touches them |
 
-- **Not everything in a cache folder is a cache.** The local history of JetBrains IDEs and Android Studio, environments of Poetry and the login of Hugging Face are in there too. They stay.
-- **Running apps keep their caches.** If a program uses anything in its cache, all of it stays. Quit your browser before you clean to get that space as well.
-- **Packages stay whole.** Photo libraries, virtual machines, apps and other folders that the Finder shows as one file are never taken apart.
+- **Not everything in a cache folder is a cache.** The local history of JetBrains IDEs and Android Studio, environments of Poetry, browser profiles of Playwright, the login of Hugging Face and files that rclone has yet to upload are in there too. They stay, and so does what `grf` does not know in `~/.cache`.
+- **Running apps keep their caches.** If a program uses anything in its cache, all of it stays. Quit your browser before you clean to get that space as well. `node_modules` and `target` stay while anything runs in the project, even a terminal.
+- **Packages stay whole.** Photo libraries, virtual machines, apps and many kinds of documents are folders that the Finder shows as one file. `grf` knows the common kinds and does not take them apart; look out for others among old and large files.
 - **Left alone:** caches of macOS itself and everything outside of your home folder, except temporary files.
 
 ### Old files
@@ -148,8 +148,11 @@ Only names connect a folder to an app, so `grf` is careful. A folder stays if
 
 - it belongs to Apple,
 - any app on this Mac, a helper inside of one or a background job comes from the same vendor,
+- a game from Steam or a plug-in, such as one for audio, comes from the same vendor,
 - a command in your search path has the same name,
 - or anything of the app was changed within two weeks or is in use.
+
+`grf` asks Spotlight for apps outside of the Applications folders. If Spotlight is off, everything is in the second part. It does not see apps on disks that are not connected or not indexed, so connect those first.
 
 Right before moving, everything is searched and checked again. Apps and their files go to the Trash; the space is free once you empty it. What macOS does not let `grf` move, the Finder can, because it asks for your password.
 
@@ -271,10 +274,10 @@ Do not delete the file: all images and volumes are in it.
 
 ## What keeps your files safe
 
-- **Protected places.** They are blocked in the code, on every disk. On a Mac: the system, all of `/Library`, `/usr` and `/opt`, installed apps, keychains, iCloud Drive and everything in `~/Library` outside of a short list of folders. On Windows, for everything that is deleted for good: Windows, Program Files, boot and recovery folders, page files and registry hives. Only a short list of cache folders inside Windows is exempt.
+- **Protected places.** They are blocked in the code, on every disk. On a Mac: the system, all of `/Library`, `/usr` and `/opt`, installed apps, keychains, `.ssh`, iCloud Drive and everything in `~/Library` outside of a short list of folders. On Windows, for everything that is deleted for good: Windows, Program Files, boot and recovery folders, page files and registry hives. Only a short list of cache folders inside Windows is exempt.
 - **Only what you saw.** A file that was changed, replaced or created after the scan stays. Folders go only once they are empty.
 - **No detours.** Links are never followed. Each file is checked and deleted through what is already open, the file itself on Windows and its folder on a Mac, so nobody can redirect the delete in between.
-- **Nothing in use.** Open files stay. If a program is using anything in its folder in Temp, or in an old folder with a program in it, the whole folder stays.
+- **Nothing in use.** Open files stay. On a Mac, `grf` looks which files your programs have open before each kind of garbage, so it does not notice one that is opened only during the run or by another user. If a program is using anything in its folder in Temp, or in an old folder with a program in it, the whole folder stays.
 - **Other disks stay.** On a Mac, a search does not leave the disk it started on.
 - **Online-only files stay.** Files whose content is only in iCloud, OneDrive or a similar service are skipped. A synced file that is also on this disk can be offered at level 3; removing it removes the online copy too.
 - **A log of everything.** Each run writes to `~/Library/Logs/grf` or `%LOCALAPPDATA%\grf\logs`. Without a log nothing is removed, and if writing it fails later, the run stops.

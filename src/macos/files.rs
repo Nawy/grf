@@ -15,8 +15,8 @@ use rayon::prelude::*;
 
 use super::{
     api,
-    apps::{self, plain_name, vendor, App, Known, Places, Size},
-    gate::{is_of_apple, may_trash},
+    apps::{self, plain_name, vendor, App, Identity, Known, Places, Size},
+    gate::{is_of_apple, is_of_macos, may_trash},
     in_use::InUse,
 };
 use crate::{format::one_line, rules::DAY};
@@ -55,7 +55,7 @@ impl State {
         match self {
             State::Installed => "The app and its files",
             State::Gone => "No app, command or background job of this vendor is on this Mac",
-            State::Unknown => "It looks like data of an app, but does not say which",
+            State::Unknown => "It is not certain which app they belong to, or that it is gone",
         }
     }
 }
@@ -120,7 +120,7 @@ pub fn find(places: &Places, subject: &Subject, in_use: &InUse) -> Vec<Group> {
     let known = Known::new(places, &apps);
     let candidates = candidates(&places.library, &known);
     let mut groups = match subject {
-        Subject::Apps(paths) => of_apps(paths, &apps, candidates, in_use),
+        Subject::Apps(paths) => of_apps(paths, &apps, &known, candidates, in_use),
         Subject::Leftovers => leftovers(candidates, &known, in_use),
     };
     groups.sort_by_key(|group| {
@@ -133,6 +133,7 @@ pub fn find(places: &Places, subject: &Subject, in_use: &InUse) -> Vec<Group> {
 fn of_apps(
     paths: &[PathBuf],
     apps: &[App],
+    known: &Known,
     candidates: Vec<Candidate>,
     in_use: &InUse,
 ) -> Vec<Group> {
@@ -148,13 +149,18 @@ fn of_apps(
     wanted
         .map(|app| {
             let is_running = in_use.is_used(&app.path);
-            let others: Vec<&App> = apps.iter().filter(|other| other.path != app.path).collect();
+            let others: Vec<(&str, &Identity)> = apps
+                .iter()
+                .filter(|other| other.path != app.path)
+                .map(|other| (other.name.as_str(), &other.identity))
+                .chain(known.elsewhere.iter().map(|(name, identity)| (name.as_str(), identity)))
+                .collect();
             let why_stays = |candidate: &Candidate| {
                 if is_running {
                     return Some("the app is running, quit it first".to_owned());
                 }
-                let user = others.iter().find(|other| shares(candidate, app, other));
-                user.map(|other| format!("{} may use it too", other.name))
+                let user = others.iter().find(|(_, other)| shares(candidate, &app.identity, other));
+                user.map(|(name, _)| format!("{name} may use it too"))
             };
             let itself = Candidate {
                 path: app.path.clone(),
@@ -193,12 +199,11 @@ fn owner<'a>(candidate: &Candidate, apps: &'a [App]) -> Option<&'a App> {
 }
 
 /// Whether another app may need the files of `app`.
-fn shares(candidate: &Candidate, app: &App, other: &App) -> bool {
-    let vendors = |app: &App| -> Vec<String> {
-        app.identity.ids.iter().filter_map(|id| vendor(id)).collect()
-    };
-    let same_name = candidate.names.iter().any(|name| other.identity.names.contains(name));
-    let same_id = candidate.id.as_ref().is_some_and(|id| other.identity.ids.contains(id));
+fn shares(candidate: &Candidate, app: &Identity, other: &Identity) -> bool {
+    let vendors =
+        |app: &Identity| -> Vec<String> { app.ids.iter().filter_map(|id| vendor(id)).collect() };
+    let same_name = candidate.names.iter().any(|name| other.names.contains(name));
+    let same_id = candidate.id.as_ref().is_some_and(|id| other.ids.contains(id));
     let same_vendor = || {
         let own = vendors(app);
         vendors(other).iter().any(|vendor| own.contains(vendor))
@@ -243,7 +248,9 @@ fn leftovers(candidates: Vec<Candidate>, known: &Known, in_use: &InUse) -> Vec<G
             _ => {}
         }
     }
-    let gone = gone.into_iter().map(|(id, files)| (id, State::Gone, files));
+    // Without Spotlight the app may be in a folder that nobody looked at.
+    let state = if known.is_partial { State::Unknown } else { State::Gone };
+    let gone = gone.into_iter().map(|(id, files)| (id, state, files));
     let unknown = unknown
         .into_iter()
         .map(|candidate| (file_name(&candidate.path), State::Unknown, vec![candidate]));
@@ -413,6 +420,7 @@ fn is_identifier(id: &str) -> bool {
 /// Parts of macOS, including those that Apple bought or took over.
 fn is_of_system(id: &str) -> bool {
     is_of_apple(id)
+        || is_of_macos(id)
         || ["is.workflow.", "org.cups.", "org.webkit."].iter().any(|start| id.starts_with(start))
 }
 
@@ -423,6 +431,35 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_spotlight_no_app_is_certainly_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH);
+        fs::File::open(folder.path()).unwrap().set_times(old).unwrap();
+        for (is_partial, state) in [(false, State::Gone), (true, State::Unknown)] {
+            let candidate = Candidate {
+                path: folder.path().to_owned(),
+                what: What::Cache,
+                id: Some("com.gone.app".into()),
+                names: Vec::new(),
+                is_shared: false,
+            };
+            let known = Known { is_partial, ..Known::default() };
+            let in_use = InUse::from_paths(["/x".into()].into_iter());
+            assert_eq!(leftovers(vec![candidate], &known, &in_use)[0].state, state);
+        }
+    }
+
+    #[test]
+    fn apps_elsewhere_share_files_too() {
+        let identity = |id: &str| Identity { ids: [id.to_owned()].into(), ..Identity::default() };
+        let path = Path::new("/nowhere/AB12CD34EF.com.vendor.shared");
+        let shared = candidate(path, "Group Containers", What::Data).unwrap();
+        let own = identity("com.vendor.word");
+        assert!(shares(&shared, &own, &identity("com.vendor.excel")));
+        assert!(!shares(&shared, &own, &identity("com.other.app")));
+    }
 
     #[test]
     fn identifiers_are_told_from_other_names() {
@@ -459,6 +496,7 @@ mod tests {
             ("group.is.workflow.my.app", "Group Containers"),
             ("org.cups.PrintingPrefs.plist", "Preferences"),
             ("loginwindow.plist", "Preferences"),
+            ("AddressBook", "Application Support"),
             (".GlobalPreferences.plist", "Preferences"),
         ] {
             let path = Path::new("/nowhere").join(name);

@@ -34,6 +34,7 @@ impl Fixture {
             library: folder("me/Lib"),
             agents: vec![folder("Agents"), folder("me/Lib/LaunchAgents")],
             commands: vec![folder("bin")],
+            plugins: vec![folder("Plug-Ins")],
             spotlight: false,
         }
     }

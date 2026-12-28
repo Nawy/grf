@@ -27,12 +27,14 @@ const PROTECTED_ROOT_FOLDERS: &[&str] = &[
     "var",
 ];
 
-/// Folders in the home folder that are never touched. `Library` has exceptions.
-const PROTECTED_HOME_FOLDERS: &[&str] = &["Library", ".ssh", ".gnupg", ".Trash"];
+/// Folders in the home folder that are never touched, with exceptions.
+const PROTECTED_HOME_FOLDERS: &[&str] = &["Library"];
 
-/// Protected wherever they are: passwords, and the local history of editors, which is
-/// kept next to their caches but cannot be made again.
-const PROTECTED_NAMES: &[&str] = &["*.keychain", "*.keychain-db", "LocalHistory"];
+/// Protected wherever they are, since a home folder can be anywhere: keys, passwords, and
+/// the local history of editors, which is kept next to their caches but cannot be made
+/// again.
+const PROTECTED_NAMES: &[&str] =
+    &["*.keychain", "*.keychain-db", ".ssh", ".gnupg", ".Trash", "LocalHistory"];
 
 /// Folders inside protected ones whose *contents* may be removed.
 const EXEMPT_FOLDERS: &[&str] = &[
@@ -60,10 +62,57 @@ const APP_FOLDERS: &[&str] = &[
 const EXEMPT_IN_APP_FOLDERS: &[&str] = &["Cache", "Code Cache", "GPUCache", "CachedData"];
 
 /// Exceptions from the exceptions.
-const PROTECTED_AFTER_ALL: &[&str] = &[
-    "Users/*/Library/Caches/CloudKit",
-    "Users/*/Library/Caches/com.apple.*",
-    "Users/*/Library/Containers/com.apple.*",
+const PROTECTED_AFTER_ALL: &[&str] =
+    &["Users/*/Library/Caches/com.apple.*", "Users/*/Library/Containers/com.apple.*"];
+
+/// What macOS keeps in `Library` without saying `com.apple`.
+const OF_MACOS: &[&str] = &[
+    "AAProfilePicture*",
+    "Accounts",
+    "AddressBook",
+    "AMSDataMigratorTool",
+    "Animoji",
+    "App Store",
+    "AskPermission*",
+    "Automator",
+    "CallHistory*",
+    "CloudDocs",
+    "CloudKit",
+    "contactsd",
+    "ControlCenter",
+    "CrashReporter",
+    "DiagnosticReports",
+    "DifferentialPrivacy",
+    "DiskImages",
+    "Dock",
+    "FaceTime",
+    "FamilyCircle*",
+    "FileProvider",
+    "GameKit",
+    "GeoServices",
+    "homeenergyd",
+    "icdd",
+    "iCloud",
+    "identityservicesd",
+    "iLifeMediaBrowser",
+    "iTunes",
+    "Knowledge",
+    "locationaccessstored",
+    "MobileSync",
+    "Music",
+    "networkserviceproxy",
+    "PassKit",
+    "Photos",
+    "privatecloudcomputed",
+    "Quick Look",
+    "RemoteConfiguration*",
+    "SESStorage",
+    "Spotlight",
+    "stickersd",
+    "SyncServices",
+    "tipsd",
+    "transparencyd",
+    "videosubscriptionsd",
 ];
 
 /// Whether `path` must never be deleted. Anything the gate does not understand
@@ -71,9 +120,7 @@ const PROTECTED_AFTER_ALL: &[&str] = &[
 pub fn is_protected(path: &Path) -> bool {
     let Some(parts) = components(path) else { return true };
     let Some(first) = parts.first() else { return true };
-    if parts.iter().any(|part| is_protected_name(part))
-        || PROTECTED_AFTER_ALL.iter().any(|folder| is_at_or_below(&parts, folder))
-    {
+    if parts.iter().any(|part| is_protected_name(part)) || is_protected_after_all(&parts) {
         return true;
     }
     if is_exempt(&parts) {
@@ -85,6 +132,11 @@ pub fn is_protected(path: &Path) -> bool {
         || parts.len() > 2
             && matches(first, "Users")
             && is_one_of(&parts[2], PROTECTED_HOME_FOLDERS)
+}
+
+fn is_protected_after_all(parts: &[String]) -> bool {
+    PROTECTED_AFTER_ALL.iter().any(|folder| is_at_or_below(parts, folder))
+        || is_at_or_below(parts, "Users/*/Library/Caches/*") && is_of_macos(&parts[4])
 }
 
 /// Whether something in a protected folder may be removed.
@@ -105,7 +157,7 @@ fn is_exempt(parts: &[String]) -> bool {
 /// lies below it.
 pub fn leads_to_exemption(folder: &Path) -> bool {
     let Some(parts) = components(folder) else { return false };
-    if PROTECTED_AFTER_ALL.iter().any(|folder| is_at_or_below(&parts, folder)) {
+    if is_protected_after_all(&parts) {
         return false;
     }
     let leads_to = |exempt: &str| {
@@ -153,6 +205,9 @@ pub fn may_trash(path: &Path) -> bool {
         return (2..=3).contains(&parts.len()) && is(parts.len() - 1, "*.app");
     }
     if is(0, "Users") && is(2, "Library") {
+        if parts.get(4).is_some_and(|name| is_of_macos(name)) {
+            return false;
+        }
         return OF_APPS.iter().any(|(folder, depth)| {
             let folder = format!("Users/*/Library/{folder}");
             let above = folder.split('/').count();
@@ -167,6 +222,12 @@ pub fn may_trash(path: &Path) -> bool {
 pub fn is_of_apple(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("com.apple.") || name.contains(".com.apple.") || name == "com.apple"
+}
+
+/// Whether a folder directly in one of those in `Library` is part of macOS, although it
+/// has a plain name.
+pub fn is_of_macos(name: &str) -> bool {
+    OF_MACOS.iter().any(|other| matches(name, other))
 }
 
 /// Splits `/a/b` into `[a, b]`. The root of another disk counts as `/`.
@@ -246,6 +307,9 @@ mod tests {
             "/Users/me/Library/Application Support/App/Cache",
             "/Users/me/Library/Caches",
             "/Users/me/Library/Caches/CloudKit/a",
+            "/Users/me/Library/Caches/GeoServices/a",
+            "/Volumes/Data/me/.ssh/id_ed25519",
+            "/Volumes/Data/me/.Trash/a",
             "/Users/me/Library/Caches/com.apple.Safari/a",
             "/Users/me/Library/Containers/com.apple.mail/Data/Library/Caches/a",
             "/Users/me/Library/Containers/com.app/Data/Documents/a",
@@ -318,6 +382,8 @@ mod tests {
             ("/Users/me/Library/Application Support/Google/Chrome", true),
             ("/Users/me/Library/Application Support/Google/Chrome/Default", false),
             ("/Users/me/Library/Application Support", false),
+            ("/Users/me/Library/Application Support/AddressBook", false),
+            ("/Users/me/Library/Application Support/CallHistoryDB", false),
             ("/Users/me/Library/Keychains/a", false),
             ("/Users/me/Library/Group Containers/group.com.apple.notes", false),
             ("/Users/me/Documents", false),

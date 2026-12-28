@@ -11,7 +11,7 @@ use grf::{
         files::{find, Group, State, Subject},
         in_use::InUse,
         report,
-        trash::{run, Outcome},
+        trash::{move_away, run, Outcome},
     },
 };
 
@@ -220,4 +220,70 @@ fn what_changed_since_the_search_stays() {
     let outcome = run(&places, &Subject::Leftovers, items, Mode::Delete, &logs, never).unwrap();
     assert_eq!((outcome.moved, outcome.kept["changed since the search"]), (0, 3));
     assert!(precious.exists());
+}
+
+#[test]
+fn a_file_in_use_shows_that_the_app_is_not_gone() {
+    let fixture = Fixture::new();
+    let places = fixture.places();
+    let open = fixture.file("me/Lib/Caches/com.gone-vendor.app/a", 10, 90);
+    fixture.file("me/Lib/Preferences/com.gone-vendor.app.plist", 10, 90);
+    assert_eq!(leftovers(&places).len(), 1);
+    let in_use = InUse::from_paths([open].into_iter());
+    assert!(find(&places, &Subject::Leftovers, &in_use).is_empty());
+}
+
+#[test]
+fn files_named_like_two_apps_stay() {
+    let fixture = Fixture::new();
+    let places = fixture.places();
+    let first = fixture.app("Twin", "com.first.twin");
+    let second = fixture.app("Twin 2", "org.second.other");
+    fs::create_dir(fixture.root.join("Apps/Second")).unwrap();
+    fs::rename(second, fixture.root.join("Apps/Second/Twin.app")).unwrap();
+    fixture.file("me/Lib/Application Support/Twin/data", 10, 1);
+    fixture.file("me/Lib/Preferences/com.first.twin.plist", 10, 1);
+    let mut found = paths(&fixture, &of_app(&places, &first));
+    found.extend(paths(&fixture, &of_app(&places, &fixture.root.join("Apps/Second/Twin.app"))));
+    assert!(found.contains(&"-me/Lib/Application Support/Twin".into()), "{found:?}");
+    assert!(!found.contains(&"me/Lib/Application Support/Twin".into()), "{found:?}");
+    assert!(found.contains(&"me/Lib/Preferences/com.first.twin.plist".into()), "{found:?}");
+}
+
+#[test]
+fn games_and_plug_ins_keep_their_files() {
+    let fixture = Fixture::new();
+    let places = fixture.places();
+    let steam = fixture.root.join("me/Lib/Application Support/Steam/steamapps/common/Game");
+    let plugins = fixture.root.join("Plug-Ins/VST3");
+    for (name, id, folder, kind) in
+        [("Game", "com.studio.game", steam, "app"), ("Filter", "com.audio.filter", plugins, "vst3")]
+    {
+        fixture.file(&format!("me/Lib/Preferences/{id}.plist"), 10, 90);
+        assert_eq!(leftovers(&places).len(), 1, "{id}");
+        let bundle = fixture.app(name, id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::rename(bundle, folder.join(name).with_extension(kind)).unwrap();
+        assert!(leftovers(&places).is_empty(), "{id}");
+    }
+}
+
+/// The last look, for what happens after the fresh search of a run.
+#[test]
+fn an_item_is_checked_right_before_it_moves() {
+    let fixture = Fixture::new();
+    let places = fixture.places();
+    let file = fixture.file("me/Lib/Caches/com.gone-vendor.app/a", 10, 90);
+    let item = leftovers(&places).remove(0).items.remove(0);
+    let never = |_: &Path| -> io::Result<()> { panic!("nothing may be moved") };
+
+    let in_use = InUse::from_paths([file].into_iter());
+    let problem = move_away(&item, Mode::Delete, &in_use, never).unwrap_err();
+    assert_eq!(problem.reason, "used by a running program");
+
+    // Kept, so that the new folder cannot get the same number.
+    fs::rename(&item.path, fixture.root.join("elsewhere")).unwrap();
+    fs::create_dir(&item.path).unwrap();
+    let problem = move_away(&item, Mode::Delete, &nothing_in_use(), never).unwrap_err();
+    assert_eq!(problem.reason, "changed since the search");
 }

@@ -27,9 +27,27 @@ pub struct Places {
     pub agents: Vec<PathBuf>,
     /// Folders with commands.
     pub commands: Vec<PathBuf>,
+    /// Folders with plug-ins and other parts that work without an app.
+    pub plugins: Vec<PathBuf>,
     /// Whether to ask Spotlight for apps elsewhere and for when they were last used.
     pub spotlight: bool,
 }
+
+/// Below `Library`, that of the Mac or that of the user.
+const PLUGINS: &[&str] = &[
+    "Audio/Plug-Ins",
+    "Extensions",
+    "Input Methods",
+    "Internet Plug-Ins",
+    "PreferencePanes",
+    "QuickLook",
+    "Screen Savers",
+    "Spotlight",
+];
+
+/// Where stores keep the games that they install, among the data of apps.
+const GAMES: &[&str] =
+    &["Application Support/Steam/steamapps/common", "Application Support/itch/apps"];
 
 impl Places {
     pub fn of_this_mac() -> Places {
@@ -47,6 +65,10 @@ impl Places {
                 "/Library/PrivilegedHelperTools".into(),
                 library.join("LaunchAgents"),
             ],
+            plugins: ["/Library".as_ref(), library.as_path()]
+                .iter()
+                .flat_map(|library| PLUGINS.iter().map(|folder| library.join(folder)))
+                .collect(),
             library,
             commands,
             spotlight: true,
@@ -120,25 +142,32 @@ pub fn find(places: &Places) -> Vec<App> {
 
 /// The apps in the usual folders and one or two levels below.
 fn bundles(places: &Places) -> Vec<PathBuf> {
-    fn collect(folder: &Path, levels: usize, found: &mut Vec<PathBuf>) {
-        for item in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = item.path();
-            // Not links: Safari is one, for example.
-            if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            if is_bundle(&path) {
-                found.push(path);
-            } else if levels > 0 {
-                collect(&path, levels - 1, found);
-            }
-        }
-    }
     let mut found = Vec::new();
     for folder in &places.apps {
-        collect(folder, 1, &mut found);
+        collect(folder, 1, &is_bundle, &mut found);
     }
     found
+}
+
+/// Finds packages in a folder and up to so many levels below.
+fn collect(
+    folder: &Path,
+    levels: usize,
+    is_wanted: &impl Fn(&Path) -> bool,
+    found: &mut Vec<PathBuf>,
+) {
+    for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = item.path();
+        // Not links: Safari is one, for example.
+        if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if is_wanted(&path) {
+            found.push(path);
+        } else if levels > 0 {
+            collect(&path, levels - 1, is_wanted, found);
+        }
+    }
 }
 
 fn is_bundle(path: &Path) -> bool {
@@ -297,6 +326,10 @@ pub struct Known {
     /// First two parts of each identifier, like `com.vendor`.
     pub vendors: HashSet<String>,
     pub names: HashSet<String>,
+    /// Apps that are not in the usual folders, by name.
+    pub elsewhere: Vec<(String, Identity)>,
+    /// Whether Spotlight gave no answer, so that there may be more apps.
+    pub is_partial: bool,
 }
 
 impl Known {
@@ -306,12 +339,32 @@ impl Known {
             known.ids.extend(app.identity.ids.iter().cloned());
             known.names.extend(app.identity.names.iter().cloned());
         }
+        let mut others = Vec::new();
         if places.spotlight {
-            for app in elsewhere(places) {
-                let identity = identity(&app, info(&app).as_ref());
-                known.ids.extend(identity.ids);
-                known.names.extend(identity.names);
+            match elsewhere(places, apps) {
+                Some(paths) => others = paths,
+                None => known.is_partial = true,
             }
+        }
+        for folder in GAMES {
+            collect(&places.library.join(folder), 3, &is_bundle, &mut others);
+        }
+        for app in others {
+            let identity = identity(&app, info(&app).as_ref());
+            known.ids.extend(identity.ids.iter().cloned());
+            known.names.extend(identity.names.iter().cloned());
+            let name = app.file_stem().unwrap_or_default().to_string_lossy();
+            known.elsewhere.push((one_line(&name), identity));
+        }
+        let mut plugins = Vec::new();
+        for folder in &places.plugins {
+            let is_plugin = |path: &Path| path.join("Contents/Info.plist").exists();
+            collect(folder, 2, &is_plugin, &mut plugins);
+        }
+        for plugin in plugins {
+            let identity = identity(&plugin, info(&plugin).as_ref());
+            known.ids.extend(identity.ids);
+            known.names.extend(identity.names);
         }
         for item in places.agents.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten() {
             let Ok(item) = item else { continue };
@@ -364,20 +417,27 @@ pub fn job_program(file: &Path) -> Option<PathBuf> {
     Some(program.into())
 }
 
-/// Apps that are not in the usual folders. Those among the data of apps do not count:
-/// they are helpers, and may be left over themselves.
-fn elsewhere(places: &Places) -> Vec<PathBuf> {
+/// Apps that are not in the usual folders, or `None` if Spotlight does not work. Those
+/// among the data of apps do not count: they are helpers, and may be left over themselves.
+fn elsewhere(places: &Places, apps: &[App]) -> Option<Vec<PathBuf>> {
     let output = Command::new("/usr/bin/mdfind")
         .arg("kMDItemContentType == 'com.apple.application-bundle'")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
-    let Ok(output) = output else { return Vec::new() };
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let paths = text.lines().map(PathBuf::from);
-    paths
-        .filter(|path| !path.starts_with("/System") && !path.starts_with(&places.library))
-        .collect()
+    let paths: Vec<PathBuf> = text.lines().map(PathBuf::from).collect();
+    // It reports no error if it is turned off, but it always finds what comes with macOS.
+    if !paths.iter().any(|path| path.starts_with("/System")) {
+        return None;
+    }
+    let is_other = |path: &PathBuf| {
+        !path.starts_with("/System")
+            && !path.starts_with(&places.library)
+            && !apps.iter().any(|app| path.starts_with(&app.path))
+    };
+    Some(paths.into_iter().filter(is_other).collect())
 }
 
 /// What a file or folder takes on the disk.
@@ -442,12 +502,28 @@ mod tests {
     }
 
     #[test]
+    fn apps_that_nobody_opened_for_half_a_year_come_before_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Tool.app");
+        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        fs::write(path.join("Contents/MacOS/Tool"), "").unwrap();
+        let info = r#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Tool</string></dict></plist>"#;
+        fs::write(path.join("Contents/Info.plist"), info).unwrap();
+        for (days, state) in [(200, AppState::Unused), (100, AppState::Used)] {
+            let app = app(path.clone(), Some(api::now() - days * DAY));
+            assert_eq!(app.state, state, "{days}: {}", app.reason);
+        }
+        assert!(AppState::Broken < AppState::Unused && AppState::Unused < AppState::Used);
+    }
+
+    #[test]
     fn vendors_and_commands_keep_their_files() {
         let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
         let known = Known {
             ids: set(&["com.vendor.app"]),
             vendors: set(&["com.vendor"]),
             names: set(&["stellarcli"]),
+            ..Known::default()
         };
         assert!(known.may_need("com.vendor.other"));
         assert!(known.may_need("org.stellar.stellar-cli"));

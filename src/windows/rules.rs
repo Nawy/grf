@@ -278,6 +278,11 @@ impl Category {
         matches!(self, Category::UserTemp | Category::WindowsTemp)
     }
 
+    /// Whether each of these program folders stays until everything in it is old.
+    pub fn is_old_as_a_whole(self) -> bool {
+        false
+    }
+
     /// Whether the zone as a whole belongs to one program.
     pub fn is_of_one_program(self) -> bool {
         false

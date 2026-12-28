@@ -92,6 +92,23 @@ fn build_folders_of_idle_projects_are_found() {
 }
 
 #[test]
+fn folders_in_temp_stay_until_all_of_them_is_old() {
+    let fixture = Fixture::new();
+    for path in ["old/a", "checkout/.git/objects/b", "checkout/c", "loose"] {
+        fixture.file(&format!("private/tmp/{path}"), 10, 5);
+    }
+    fixture.file("private/tmp/checkout/edited", 10, 0);
+    age(&fixture.root.join("private/tmp/checkout"), 5);
+    let found = ["private/tmp/loose", "private/tmp/old/a"];
+    assert_eq!(files(&scan(&fixture), Category::Temp), found);
+    for folder in ["checkout", "checkout/.git"] {
+        let start = fixture.root.join("private/tmp").join(folder);
+        let tree = headless::scan(start, fixture.rules()).unwrap().tree;
+        assert_eq!(files(&tree, Category::Temp), [""; 0], "{folder}");
+    }
+}
+
+#[test]
 fn packages_and_links_are_not_entered() {
     let fixture = Fixture::new();
     let outside = Fixture::new();

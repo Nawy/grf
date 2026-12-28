@@ -150,7 +150,9 @@ impl Scan {
         let cancel = Arc::new(AtomicBool::new(false));
         let walker = Walker { rules, progress: progress.clone(), cancel: cancel.clone(), sender };
         thread::spawn(move || {
-            pool.scope(|scope| walker.visit(scope, job));
+            if !walker.is_left_alone(&job) {
+                pool.scope(|scope| walker.visit(scope, job));
+            }
         });
         Ok(Scan { batches, progress, cancel })
     }
@@ -280,13 +282,9 @@ impl Walker {
             let removable = self.rules.is_ripe(zone, folder);
             let is_program = parent.is_zone_root && zone.has_program_folders();
             let program = is_program.then(|| path.clone());
-            return Some(Job {
-                folder: path,
-                zone: Some(zone),
-                removable,
-                is_zone_root: false,
-                program,
-            });
+            let job =
+                Job { folder: path, zone: Some(zone), removable, is_zone_root: false, program };
+            return (!is_program || !self.is_left_alone(&job)).then_some(job);
         }
         let zone = match self.rules.folder(&path) {
             Folder::Skip => return None,
@@ -297,8 +295,31 @@ impl Walker {
                 .filter(|&category| self.is_idle(&parent.folder, category)),
         };
         let removable = zone.is_some_and(Category::removes_zone_folder);
-        let program = zone.filter(|zone| zone.is_of_one_program()).map(|_| path.clone());
+        // A program closes most of `node_modules` once it has read it, but it works in the
+        // project.
+        let program = zone
+            .filter(|zone| zone.is_of_one_program())
+            .map(|zone| if zone.removes_zone_folder() { &parent.folder } else { &path }.clone());
         Some(Job { folder: path, zone, removable, is_zone_root: true, program })
+    }
+
+    /// Whether something in the folder of a program is too new, if that keeps all of it.
+    fn is_left_alone(&self, job: &Job) -> bool {
+        let (Some(zone), Some(program)) = (job.zone, &job.program) else { return false };
+        if !zone.is_old_as_a_whole() {
+            return false;
+        }
+        let mut pending = vec![program.clone()];
+        while let Some(folder) = pending.pop() {
+            let Ok(listing) = list(&folder) else { return true };
+            if self.cancel.load(Relaxed)
+                || listing.all().any(|item| !self.rules.is_ripe(zone, item))
+            {
+                return true;
+            }
+            pending.extend(listing.folders.iter().map(|item| folder.join(&item.name)));
+        }
+        false
     }
 
     /// Whether nothing in a project changed lately. Editing a file does not touch the

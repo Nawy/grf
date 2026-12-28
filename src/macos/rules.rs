@@ -14,6 +14,17 @@ use crate::{
 /// A glob for the root of any disk. The startup disk has nothing before the first `/`.
 const ROOT: &str = "{,/Volumes/*}";
 
+/// Kinds of folders that the Finder shows as one document.
+macro_rules! documents {
+    () => {
+        "band,bundle,cmproj,cocatalog,cosessiondb,docset,download,dtBase2,dtSparse,fcpproject,framework,graffle,hype,key,logicx,lrcat-data,lrdata,mindnode,numbers,ooutline,pages,plugin,pvm,pxd,rcproject,rtfd,screenflow,scriv,tmbundle,trec,ulysses,utm,vmwarevm,xcarchive"
+    };
+}
+
+/// Folders in the `Library` of a home folder. One that is not in `/Users`, such as a copy
+/// of an old one, is told by these.
+const OTHER_HOMES: &str = "**/Library/{Accounts,Application Support,Calendars,CloudStorage,Containers,Cookies,Daemon Containers,Developer,Fonts,Group Containers,HomeKit,IdentityServices,Keychains,Mail,Messages,Metadata,Mobile Documents,Photos,Preferences,Reminders,Safari,Suggestions}";
+
 /// Why a scan cannot start in a folder that is skipped.
 pub const SKIPPED: &str = "this folder is a package or belongs to an app, so grf leaves it alone";
 
@@ -72,7 +83,7 @@ pub const CATEGORIES: &[CategoryInfo] = &[
     CategoryInfo {
         category: Category::Temp,
         title: "Temporary files",
-        hint: "Left behind by programs; untouched for three days or more",
+        hint: "Left behind by programs; nothing changed for three days or more",
         level: RiskLevel::Safe,
         zones: &["private/tmp", "private/var/folders/*/*/T"],
     },
@@ -82,11 +93,13 @@ pub const CATEGORIES: &[CategoryInfo] = &[
         hint: "Packages and tools are downloaded again when needed",
         level: RiskLevel::Caution,
         zones: &[
-            "Users/*/Library/Caches/{Homebrew,CocoaPods,Cypress,Yarn,bun,cargo-vet,composer,deno,electron,electron-builder,go-build,goimports,golangci-lint,gopls,grype,ms-playwright,ms-playwright-go,node-gyp,org.swift.swiftpm,pip,pnpm,staticcheck,trivy,typescript,uv}",
+            "Users/*/Library/Caches/{Homebrew,CocoaPods,Cypress,Yarn,bun,cargo-vet,composer,deno,electron,electron-builder,go-build,goimports,golangci-lint,gopls,grype,ms-playwright-go,node-gyp,org.R-project.R,org.swift.swiftpm,pip,pnpm,staticcheck,trivy,typescript,uv}",
             "Users/*/Library/Caches/pypoetry/{artifacts,cache}",
             "Users/*/Library/pnpm/store",
-            "Users/*/.cache/*",
-            "Users/*/.cache/huggingface/{hub,datasets,xet}",
+            // Not the profiles of browsers next to them.
+            "Users/*/Library/Caches/ms-playwright/{chromium,ffmpeg,firefox,webkit}*",
+            // Only what is known: some tools keep their data in here.
+            "Users/*/.cache/{act,bazel,bazelisk,buf,ccache,codex-runtimes,deno,electron,giget,go-build,golangci-lint,grype,huggingface/{hub,datasets,xet},node,node-gyp,pip,pnpm,pre-commit,prisma,puppeteer,sccache,torch,trivy,typescript,uv,vcpkg,yarn,zig,zizmor}",
             "Users/*/.bun/install/cache",
             "Users/*/.cargo/registry/{cache,src}",
             "Users/*/.composer/cache",
@@ -169,6 +182,7 @@ pub const NOT_PERSONAL: &[&str] = &[
     "Backups.backupdb",
     "*.{backup,backupbundle,inprogress,previous,sparsebundle}",
     "Users/*/Library",
+    OTHER_HOMES,
     "Users/*/Applications",
     "Users/*/.*",
     "Users/*/go/pkg",
@@ -187,7 +201,7 @@ pub const COLLECTIONS: &[&str] =
 pub const WHOLE_FOLDERS: &[&str] = &[
     ".venv",
     "node_modules",
-    "*.{band,bundle,docset,download,framework,key,logicx,numbers,pages,playground,plugin,pvm,rtfd,scptd,utm,vmwarevm,xcarchive,xcodeproj,xcworkspace}",
+    concat!("*.{", documents!(), ",playground,scptd,xcodeproj,xcworkspace}"),
 ];
 
 /// What the top folder of a project, a database or a virtual machine contains.
@@ -243,6 +257,12 @@ impl Category {
         self == Category::Temp
     }
 
+    /// Whether each of these program folders stays until everything in it is old. A part of
+    /// a checkout or an unpacked archive is of no use.
+    pub fn is_old_as_a_whole(self) -> bool {
+        self == Category::Temp
+    }
+
     /// Whether the zone as a whole belongs to one program. Nothing in it goes while the
     /// program uses any of it.
     pub fn is_of_one_program(self) -> bool {
@@ -292,6 +312,7 @@ fn is_log(name: &OsStr) -> bool {
 pub struct Special {
     packages: GlobMatcher,
     library: GlobMatcher,
+    other_homes: GlobMatcher,
     /// The record of what grf did.
     own_logs: GlobMatcher,
     shared: GlobSet,
@@ -299,14 +320,17 @@ pub struct Special {
 }
 
 /// Packages look like files to the user, and the app that made one expects all of it.
-const PACKAGES: &str = "**/*.{app,aplibrary,backupbundle,band,bundle,docset,download,fcpbundle,framework,imovielibrary,logicx,lrlibrary,migratedphotolibrary,musiclibrary,photolibrary,photoslibrary,plugin,pvm,sparsebundle,theater,tvlibrary,utm,vmwarevm,xcarchive}";
+const PACKAGES: &str = concat!(
+    "**/*.{",
+    documents!(),
+    ",app,aplibrary,backupbundle,fcpbundle,imovielibrary,lrlibrary,migratedphotolibrary,musiclibrary,photolibrary,photoslibrary,sparsebundle,theater,tvlibrary}"
+);
 
 /// Folders among the caches that several programs share, or that hold more than a cache:
-/// environments, local history or an access token. Only zones inside of them count.
-const SHARED: &[&str] = &[
-    "Users/*/Library/Caches/{Google,JetBrains,pypoetry}",
-    "Users/*/.cache/{huggingface,JetBrains,pypoetry}",
-];
+/// environments, local history, an access token, a browser profile, or with rclone files
+/// that are not uploaded yet. Only zones inside of them count.
+const SHARED: &[&str] =
+    &["Users/*/Library/Caches/{Google,JetBrains,ms-playwright,pypoetry,rclone}"];
 
 impl Special {
     /// `glob` makes a glob that is relative to the root of a disk.
@@ -321,6 +345,7 @@ impl Special {
         Special {
             packages: glob(PACKAGES).compile_matcher(),
             library: glob("Users/*/Library/**").compile_matcher(),
+            other_homes: glob(OTHER_HOMES).compile_matcher(),
             own_logs: glob("Users/*/Library/Logs/grf").compile_matcher(),
             shared: set(SHARED),
             logs: glob("Users/*/Library/Logs").compile_matcher(),
@@ -330,8 +355,11 @@ impl Special {
     /// Decides about a folder before the zones do.
     pub fn folder(&self, path: &str) -> Option<Folder> {
         // In `Library`, `com.vendor.app` is the name of a folder.
-        let is_package = || self.packages.is_match(path) && !self.library.is_match(path);
-        if self.own_logs.is_match(path) || is_package() {
+        let is_closed = || {
+            (self.packages.is_match(path) || self.other_homes.is_match(path))
+                && !self.library.is_match(path)
+        };
+        if self.own_logs.is_match(path) || is_closed() {
             Some(Folder::Skip)
         } else {
             self.shared.is_match(path).then_some(Folder::Plain)
@@ -438,6 +466,8 @@ mod tests {
             ("/private/var/folders/ab/cdef/T", Category::Temp),
             ("/Users/me/Library/Caches/Homebrew", Category::PackageCache),
             ("/Users/me/.cache/uv", Category::PackageCache),
+            ("/Users/me/Library/Caches/ms-playwright/chromium-1200", Category::PackageCache),
+            ("/Users/me/Library/Caches/org.R-project.R", Category::PackageCache),
             ("/Users/me/.cache/huggingface/hub", Category::PackageCache),
             ("/Users/me/Library/Developer/Xcode/DerivedData", Category::DeveloperCache),
             ("/Users/me/Library/Developer/Xcode/iOS DeviceSupport", Category::DeveloperCache),
@@ -462,6 +492,12 @@ mod tests {
             "/Users/me/Library/Caches/Google/AndroidStudio2025.1",
             "/Users/me/Library/Caches/pypoetry/virtualenvs",
             "/Users/me/.cache/huggingface",
+            "/Users/me/.cache/lm-studio",
+            "/Users/me/.cache/chrome-devtools-mcp",
+            "/Users/me/Library/Caches/rclone",
+            "/Users/me/Library/Caches/rclone/vfs",
+            "/Users/me/Library/Caches/ms-playwright",
+            "/Users/me/Library/Caches/ms-playwright/mcp-chrome-profile",
             "/Users/me/.npm/_npx",
             "/Users/me/Library/Application Support/Slack",
             "/Users/me/Documents",
@@ -473,6 +509,9 @@ mod tests {
             "/Users/me/Downloads/App.app",
             "/Users/me/Virtual Machines/Linux.utm",
             "/Users/me/Library/Logs/grf",
+            "/Users/me/Documents/Novel.scriv",
+            "/Users/me/Documents/Research.dtBase2",
+            "/Volumes/Data/me/Library/Messages",
         ] {
             assert_eq!(zone(path), Folder::Skip, "{path}");
         }
@@ -517,6 +556,8 @@ mod tests {
             "/Users/me/Downloads/App.app",
             "/Users/me/Pictures/Photos Library.photoslibrary",
             "/Volumes/Disk/Backups.backupdb",
+            "/Volumes/Disk/me/.ssh",
+            "/Volumes/Disk/me/Library/Mail",
             "/opt",
         ] {
             assert!(old.is_off_limits(Path::new(path)), "{path}");
@@ -528,7 +569,9 @@ mod tests {
             assert!(old.is_drive_root(Path::new(path)), "{path}");
         }
         assert!(!old.is_drive_root(Path::new("/Users")));
-        assert!(old.is_whole(Path::new("/Users/me/Letter.pages"), [].iter()));
+        for path in ["/Users/me/Letter.pages", "/Users/me/Novel.scriv"] {
+            assert!(old.is_whole(Path::new(path), [].iter()), "{path}");
+        }
         let marker = entry("Package.swift", 1, 1);
         assert!(old.is_whole(Path::new("/Users/me/code/app"), [&marker].into_iter()));
         assert!(!old.is_whole(Path::new("/Users/me/Downloads"), [&marker].into_iter()));
