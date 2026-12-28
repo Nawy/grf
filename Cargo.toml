@@ -5,7 +5,7 @@ default-members = [".", "crates/docker"]
 
 [package]
 name = "grf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Get rid of it: a fast, safety-first disk cleaner for Windows and macOS"

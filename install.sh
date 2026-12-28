@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs the latest grf for the current user on a Mac, or updates it:
 #   curl -fsSL https://github.com/Nawy/grf/releases/latest/download/install.sh | sh
-# To uninstall, delete ~/.local/bin/grf.
+# To uninstall, delete ~/.local/bin/grf. The line that this adds to your shell profile, if
+# ~/.local/bin is not on your PATH yet, can stay or go.
 set -eu
 
 main() {
@@ -37,12 +38,34 @@ main() {
     echo "Installed $("$folder/grf" --version) in $folder"
     case ":$PATH:" in
         *":$folder:"*) echo "Start it with: grf" ;;
+        *) add_to_path ;;
+    esac
+}
+
+# Terminals on a Mac read these files whenever they open a window.
+add_to_path() {
+    line='export PATH="$HOME/.local/bin:$PATH"'
+    case "${SHELL:-}" in
+        */zsh) profile="${ZDOTDIR:-$HOME}/.zprofile" ;;
+        # A new .bash_profile would hide an existing .profile.
+        */bash)
+            profile="$HOME/.bash_profile"
+            [ -e "$profile" ] || profile="$HOME/.profile"
+            ;;
         *)
-            echo "Start it with: $folder/grf"
-            echo "To start it with just grf, add this line to ~/.zprofile and open a new terminal:"
-            echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+            echo "Add $folder to the PATH of your shell, then start it with: grf"
+            return
             ;;
     esac
+    if ! grep -qxF "$line" "$profile" 2>/dev/null; then
+        # On a line of its own, even if the last one has no end.
+        if ! printf '\n%s\n' "$line" >> "$profile"; then
+            echo "Cannot write to $profile. Start it with: $folder/grf"
+            return
+        fi
+        echo "Added $folder to your PATH in $profile"
+    fi
+    echo "Open a new terminal window and start it with: grf"
 }
 
 # In a function, so that nothing runs if the download of this script breaks off.
