@@ -1,6 +1,11 @@
+[workspace]
+members = ["crates/docker"]
+# So that plain `cargo test` covers both.
+default-members = [".", "crates/docker"]
+
 [package]
 name = "grf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Get rid of it: a fast, safety-first disk cleaner for Windows"
@@ -22,6 +27,7 @@ strip = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 globset = "0.4.22"
+grf-docker = { path = "crates/docker" }
 ratatui = "0.30.2"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }

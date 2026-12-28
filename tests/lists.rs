@@ -77,13 +77,19 @@ fn app_list(fixture: &Fixture) -> App {
 #[test]
 fn all_tools_can_be_chosen() {
     let mut app = App::new(Mode::Delete, Search::rules);
-    for name in
-        ["Garbage files", "Old files", "Installed apps", "File leftovers", "Registry", "Registry"]
-    {
+    for name in [
+        "Garbage files",
+        "Old files",
+        "Installed apps",
+        "File leftovers",
+        "Registry",
+        "Docker",
+        "Docker",
+    ] {
         assert_shows(&mut app, &[&format!("▸ {name}")]);
         press(&mut app, KeyCode::Down);
     }
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut app, KeyCode::Up);
     }
     assert_eq!(app.choice, Choice::Files(Search::Garbage));

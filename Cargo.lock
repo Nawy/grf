@@ -595,11 +595,12 @@ dependencies = [
 
 [[package]]
 name = "grf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
  "globset",
+ "grf-docker",
  "ratatui",
  "rayon",
  "serde",
@@ -607,6 +608,15 @@ dependencies = [
  "tempfile",
  "unicode-width",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "grf-docker"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

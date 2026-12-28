@@ -1,16 +1,49 @@
-//! The list of apps or registry entries: folding and selecting.
+//! A list of things to remove, such as registry entries: folding and selecting.
 
 use ratatui::crossterm::event::KeyCode;
 
 use super::review::scrolled;
 use crate::records::{Record, Root, Section, Tool};
 
-pub struct List {
-    pub tool: Tool,
-    pub records: Vec<Record>,
+/// Something in a list.
+pub trait Entry {
+    type Section: Copy + PartialEq;
+    /// What found the entries, and can remove them.
+    type Tool;
+    fn section(&self) -> Self::Section;
+    fn is_removable(&self) -> bool;
+    fn starts_selected(&self) -> bool {
+        false
+    }
+    fn starts_folded(_: Self::Section) -> bool {
+        false
+    }
+}
+
+impl Entry for Record {
+    type Section = Section;
+    type Tool = Tool;
+
+    fn section(&self) -> Section {
+        self.section
+    }
+
+    fn is_removable(&self) -> bool {
+        self.section.info().removable
+    }
+
+    fn starts_folded(section: Section) -> bool {
+        // Hundreds of harmless names would bury everything else.
+        section == Section::History
+    }
+}
+
+pub struct List<T: Entry> {
+    pub tool: T::Tool,
+    pub records: Vec<T>,
     selected: Vec<bool>,
-    folded: Vec<Section>,
-    pub rows: Vec<Row>,
+    folded: Vec<T::Section>,
+    pub rows: Vec<Row<T::Section>>,
     pub cursor: usize,
     /// First visible row.
     pub offset: usize,
@@ -21,21 +54,26 @@ pub struct List {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Row {
-    Section(Section),
+pub enum Row<S> {
+    Section(S),
     /// Index into the records.
     Record(usize),
 }
 
-impl List {
+impl<T: Entry> List<T> {
     /// `records` are in display order.
-    pub fn new(tool: Tool, records: Vec<Record>) -> List {
+    pub fn new(tool: T::Tool, records: Vec<T>) -> List<T> {
+        let mut folded = Vec::new();
+        for section in records.iter().map(Entry::section) {
+            if T::starts_folded(section) && !folded.contains(&section) {
+                folded.push(section);
+            }
+        }
         let mut list = List {
             tool,
-            selected: vec![false; records.len()],
+            selected: records.iter().map(Entry::starts_selected).collect(),
+            folded,
             records,
-            // Hundreds of harmless names would bury everything else.
-            folded: vec![Section::History],
             rows: Vec::new(),
             cursor: 0,
             offset: 0,
@@ -63,7 +101,7 @@ impl List {
                 }
             }
             KeyCode::Char(' ') => match self.current() {
-                Some(Row::Section(section)) => self.toggle(|record| record.section == section),
+                Some(Row::Section(section)) => self.toggle(|record| record.section() == section),
                 Some(Row::Record(index)) if self.is_removable(index) => {
                     self.selected[index] = !self.selected[index];
                 }
@@ -72,41 +110,36 @@ impl List {
             KeyCode::Char('a') => {
                 // Not what is folded away: nobody should select that without seeing it.
                 let folded = self.folded.clone();
-                self.toggle(|record| !folded.contains(&record.section));
+                self.toggle(|record| !folded.contains(&record.section()));
             }
             _ => {}
         }
     }
 
-    pub fn current(&self) -> Option<Row> {
+    pub fn current(&self) -> Option<Row<T::Section>> {
         self.rows.get(self.cursor).copied()
     }
 
-    pub fn is_folded(&self, section: Section) -> bool {
+    pub fn is_folded(&self, section: T::Section) -> bool {
         self.folded.contains(&section)
     }
 
     pub fn is_removable(&self, index: usize) -> bool {
-        self.records[index].section.info().removable
+        self.records[index].is_removable()
     }
 
     pub fn is_selected(&self, index: usize) -> bool {
         self.selected[index]
     }
 
-    pub fn selected(&self) -> impl Iterator<Item = &Record> {
+    pub fn selected(&self) -> impl Iterator<Item = &T> {
         self.records.iter().zip(&self.selected).filter(|(_, selected)| **selected).map(|(r, _)| r)
     }
 
     /// How many of a section are selected, and how many there are.
-    pub fn count(&self, section: Section) -> (usize, usize) {
-        let all = self.records.iter().filter(|record| record.section == section).count();
-        (self.selected().filter(|record| record.section == section).count(), all)
-    }
-
-    /// Selected ones that only an administrator can remove.
-    pub fn restricted(&self) -> usize {
-        self.selected().filter(|record| record.place.root == Root::Machine).count()
+    pub fn count(&self, section: T::Section) -> (usize, usize) {
+        let all = self.records.iter().filter(|record| record.section() == section).count();
+        (self.selected().filter(|record| record.section() == section).count(), all)
     }
 
     /// Scrolls so that the cursor is visible in `height` rows.
@@ -124,7 +157,7 @@ impl List {
             Some(Row::Section(section)) => section,
             // From inside a section, left goes to its title first.
             Some(Row::Record(index)) if folded => {
-                let title = Row::Section(self.records[index].section);
+                let title = Row::Section(self.records[index].section());
                 self.move_to(self.rows.iter().position(|row| *row == title).unwrap_or(0));
                 return;
             }
@@ -139,7 +172,7 @@ impl List {
     }
 
     /// Selects everything that may be removed, or clears it if all of it is selected.
-    fn toggle(&mut self, shown: impl Fn(&Record) -> bool) {
+    fn toggle(&mut self, shown: impl Fn(&T) -> bool) {
         let which: Vec<usize> = (0..self.records.len())
             .filter(|&index| self.is_removable(index) && shown(&self.records[index]))
             .collect();
@@ -152,13 +185,21 @@ impl List {
     fn rebuild(&mut self) {
         self.rows.clear();
         for (index, record) in self.records.iter().enumerate() {
-            if index == 0 || self.records[index - 1].section != record.section {
-                self.rows.push(Row::Section(record.section));
+            let section = record.section();
+            if index == 0 || self.records[index - 1].section() != section {
+                self.rows.push(Row::Section(section));
             }
-            if !self.folded.contains(&record.section) {
+            if !self.folded.contains(&section) {
                 self.rows.push(Row::Record(index));
             }
         }
         self.move_to(self.cursor);
+    }
+}
+
+impl List<Record> {
+    /// Selected ones that only an administrator can remove.
+    pub fn restricted(&self) -> usize {
+        self.selected().filter(|record| record.place.root == Root::Machine).count()
     }
 }
