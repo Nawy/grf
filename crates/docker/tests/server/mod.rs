@@ -45,7 +45,11 @@ impl Server {
 
     pub fn connect(&self) -> Result<Docker> {
         let address = self.address;
-        Docker::connect(move || Ok(Box::new(TcpStream::connect(address)?) as Box<dyn Stream>))
+        Docker::connect(move || open(address))
+    }
+
+    pub fn open(&self) -> io::Result<Box<dyn Stream>> {
+        open(self.address)
     }
 
     pub fn set_versions(&self, newest: &str, oldest: &str) {
@@ -74,6 +78,10 @@ impl Server {
         let refusal = (request.to_owned(), status, message.to_owned());
         self.state.lock().unwrap().refusals.push(refusal);
     }
+}
+
+fn open(address: SocketAddr) -> io::Result<Box<dyn Stream>> {
+    Ok(Box::new(TcpStream::connect(address)?))
 }
 
 fn serve(stream: TcpStream, state: &Mutex<State>) -> io::Result<()> {

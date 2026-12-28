@@ -3,7 +3,10 @@ mod common;
 #[path = "../crates/docker/tests/server/mod.rs"]
 mod server;
 
-use std::sync::atomic::Ordering::Relaxed;
+use std::{
+    io,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 use common::Fixture;
 use grf::{
@@ -79,6 +82,35 @@ fn refusals_are_counted_and_logged_and_the_rest_goes() {
     }
     let lines = report::docker_lines(&outcome).join("\n");
     assert!(lines.contains("Removed 3 items, about 1.24 KB"), "{lines}");
+}
+
+#[test]
+fn a_dry_run_notices_changes_too() {
+    let (server, fixture) = (Server::start(), Fixture::new());
+    let docker = server.connect().unwrap();
+    let items = docker::find(&docker).unwrap();
+    server.edit(|usage| usage["Images"][1]["RepoTags"] = serde_json::json!(["other:1"]));
+    let outcome = run(&docker, &items, Mode::DryRun, &fixture);
+    assert_eq!((outcome.removed, outcome.kept["changed since the search"]), (5, 1));
+}
+
+#[test]
+fn the_run_ends_when_docker_does() {
+    let (server, fixture) = (Server::start(), Fixture::new());
+    // One for the version, two for the searches, three for the first image.
+    let left = AtomicUsize::new(6);
+    let docker = Docker::connect(move || match left.load(Relaxed) {
+        0 => Err(io::ErrorKind::NotFound.into()),
+        count => {
+            left.store(count - 1, Relaxed);
+            server.open()
+        }
+    });
+    let docker = docker.unwrap();
+    let items = docker::find(&docker).unwrap();
+    let outcome = run(&docker, &items, Mode::Delete, &fixture);
+    assert_eq!(outcome.kept.values().sum::<usize>(), 1, "{outcome:?}");
+    assert!(outcome.removed > 0 && outcome.stopped.unwrap().contains("not running"));
 }
 
 #[test]

@@ -114,9 +114,11 @@ fn containers_and_volumes_need_the_word() {
     assert_shows(&mut app, &["Selected 5.16 KB in 6 items", "[x] shop_data"]);
     press(&mut app, KeyCode::Char('d'));
     assert_shows(&mut app, &["only copy", "Type CONFIRM"]);
-    press(&mut app, KeyCode::Char('y'));
-    press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Backspace);
+    for code in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Backspace, KeyCode::Enter] {
+        press(&mut app, code);
+        let is_asking = matches!(app.screen, Screen::Docker(DockerScreen::Question(_)));
+        assert!(is_asking, "{code:?} is not an answer");
+    }
     assert!(server.changes().is_empty());
     "CONFIRM".chars().for_each(|char| press(&mut app, KeyCode::Char(char)));
     press(&mut app, KeyCode::Enter);
