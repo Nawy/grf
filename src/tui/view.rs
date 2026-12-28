@@ -13,6 +13,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     app::{App, Choice, Cleaning, Confirm, Picker, Scanning, Screen, Search, Start, CONFIRM_WORD},
+    docker_view::draw_docker,
     list_view::{draw_list, draw_outcome, draw_question},
     page::Ask,
     page_view::{draw_ask, draw_page, draw_trashed},
@@ -36,11 +37,11 @@ const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '�
 /// Readable on dark and light themes because it sets both colors.
 pub const CURSOR: Style = Style::new().fg(Color::White).bg(Color::Indexed(238));
 
+/// Keys with what they do.
+pub type Keys = Vec<(&'static str, &'static str)>;
+
 /// Keys of a list, with those in the middle that only some lists have.
-fn list_keys(
-    special: &[(&'static str, &'static str)],
-    elevated: bool,
-) -> Vec<(&'static str, &'static str)> {
+pub fn list_keys(special: &[(&'static str, &'static str)], elevated: bool) -> Keys {
     let mut keys =
         vec![("↑↓", "move"), ("←→", "fold"), ("Space", "select"), ("a", "all"), ("d", "remove")];
     keys.extend(special);
@@ -186,6 +187,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_cleaning(frame, body, cleaning, app.mode);
             &[("Esc", "stop")]
         }
+        Screen::Docker(screen) => {
+            list_keys_shown = draw_docker(frame, body, screen, app.mode);
+            &list_keys_shown
+        }
         Screen::Done(summary) => {
             draw_done(frame, body, summary, app.elevated);
             &[("Enter", "new search"), ("q", "quit")]
@@ -247,6 +252,7 @@ fn draw_start(frame: &mut Frame, area: Rect, start: &Start, choice: Choice, year
             Tool::Registry.title(),
             Line::from("Find entries of programs that no longer exist"),
         ),
+        (Choice::Docker, "Docker", Line::from("Images, build cache and more that nothing uses")),
     ];
     let mut lines = Vec::new();
     for (option, name, text) in options {
@@ -280,18 +286,29 @@ fn draw_start(frame: &mut Frame, area: Rect, start: &Start, choice: Choice, year
             "Only places where nothing else depends on the entry are searched.".into(),
             "What you remove is saved first, so you can bring it back.".into(),
         ],
+        Choice::Docker => [
+            "Untagged images are selected for you, the rest is up to you.".into(),
+            "Docker has to be running. What a container needs is not offered.".into(),
+        ],
     };
     lines.extend(notes.map(|note| Line::from(format!("   {note}")).dark_gray()));
+    let mut height = lines.len() as u16 + 3;
     if let Some(error) = &start.error {
-        lines.push(format!("   {error}").red().into());
+        // Broken at words, which can take one line more than the width alone suggests.
+        let width = usize::from(WIDTH) - 2;
+        height += match error.width() + 1 {
+            length if length <= width => 1,
+            length => length.div_ceil(width) as u16 + 1,
+        };
+        lines.push(format!(" {error}").red().into());
     }
-    let area = centered(area, WIDTH, lines.len() as u16 + 3);
+    let area = centered(area, WIDTH, height);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Color::DarkGray)
         .title(" What should grf look for? ".bold())
         .padding(Padding::top(1));
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block), area);
 }
 
 fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker) {
@@ -675,7 +692,7 @@ pub fn draw_dialog(
     dialog.height == height && dialog.width >= MIN_DIALOG_WIDTH
 }
 
-fn level_color(level: RiskLevel) -> Color {
+pub fn level_color(level: RiskLevel) -> Color {
     match level {
         RiskLevel::Safe => Color::Green,
         RiskLevel::Caution => Color::Yellow,
@@ -691,7 +708,7 @@ fn level_meaning(level: RiskLevel) -> &'static str {
     }
 }
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let [area] = Layout::vertical([Constraint::Max(height)]).flex(Flex::Center).areas(area);
     let [area] = Layout::horizontal([Constraint::Max(width)]).flex(Flex::Center).areas(area);
     area

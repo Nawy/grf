@@ -2,7 +2,7 @@
 
 [![Release](https://github.com/Nawy/grf/actions/workflows/release.yml/badge.svg)](https://github.com/Nawy/grf/actions/workflows/release.yml) [![Latest version](https://img.shields.io/github/v/release/Nawy/grf)](https://github.com/Nawy/grf/releases/latest)
 
-Get rid of it: a fast disk cleaner for Windows 10 and 11. It finds garbage, files you forgot about, broken apps, what apps left behind and dead registry entries, and shows what it will remove before it removes anything.
+Get rid of it: a fast disk cleaner for Windows 10 and 11. It finds garbage, files you forgot about, broken apps, what apps left behind, dead registry entries and what Docker keeps without need, and shows what it will remove before it removes anything.
 
 ```text
   All 552.42 GB   L1 Safe 0 B   L2 Caution 242.67 GB   L3 Review 309.76 GB
@@ -39,7 +39,8 @@ grf --dry-run          # go through all steps, remove nothing
 grf apps               # installed apps, broken ones first
 grf leftovers          # files of apps that are gone, grouped by app
 grf registry           # registry entries of programs that are gone
-grf apps --list        # only print the list; also for leftovers and registry
+grf docker             # images, build cache and more that Docker does not use
+grf apps --list        # only print the list; also for leftovers, registry and docker
 
 grf scan C:            # report only; --json for scripts
 grf clean C: --dry-run # preview without the interactive screen
@@ -150,6 +151,35 @@ reg import "$env:LOCALAPPDATA\grf\backups\registry_2026-12-27_21-50-50.reg"
 
 Nothing is selected at the start. Right before removing, `grf` searches again and keeps what has changed.
 
+## Docker
+
+`grf docker` asks the Docker on this computer what it keeps, and lists what nothing uses. If Docker is not running, it tells you.
+
+| Kind | Level | Selected at start |
+| --- | --- | --- |
+| Untagged images: left over when a newer build took the name | 1 Safe | Yes |
+| Build cache: the next builds take longer without it | 2 Caution | No |
+| Unused images: no container has them, so they must be downloaded or built again | 2 Caution | No |
+| Stopped containers: files that they wrote outside of volumes are lost | 3 Review | No. You have to type `CONFIRM` |
+| Unused volumes: may hold the only copy of data, such as a database | 3 Review | No. You have to type `CONFIRM` |
+
+- **In use stays.** An image counts as used if any container has it, running or stopped, or if another image is built on it. Nothing is ever stopped or removed by force, so Docker itself refuses what came into use in the meantime.
+- **Only what you saw.** Right before removing, `grf` asks again and keeps what has changed. The build cache is one item: all that is unused by then goes.
+- **Only this computer.** `grf` uses the same Docker as the `docker` command, but refuses addresses such as `ssh://` and `tcp://`, even `localhost`, because they may lead to a server.
+- **No undo.** Docker removes for good. Every run is logged.
+- **Networks** are not listed, because they take no space.
+
+Sizes are what an image does not share with others, so removing several can free more than shown.
+
+**Docker Desktop keeps everything in one disk file**, and on Windows that file does not get smaller by itself. Docker can use the freed space again, but drive `C:` does not get it back until you compact the file. Quit Docker Desktop, then run this as administrator; `Optimize-VHD` comes with the Hyper-V tools of Windows:
+
+```powershell
+wsl --shutdown
+Optimize-VHD -Path "$env:LOCALAPPDATA\Docker\wsl\disk\docker_data.vhdx" -Mode Full
+```
+
+Do not delete the file: all images and volumes are in it.
+
 ## Levels of garbage
 
 | Level | Contains | Selected at start |
@@ -169,7 +199,7 @@ A project is idle when nothing in it has changed for 30 days. Its `node_modules`
 - **Online-only files stay.** Files whose content is only in OneDrive or a similar service are skipped. A synced file that is also on this disk can be offered at level 3; removing it removes the online copy too.
 - **A log of everything.** Each run writes to `%LOCALAPPDATA%\grf\logs`. Without a log nothing is removed, and if writing it fails later, the run stops.
 
-Garbage and old files are removed permanently. Files of apps go to the Recycle Bin, and registry entries are saved first.
+Garbage, old files and Docker items are removed permanently. Files of apps go to the Recycle Bin, and registry entries are saved first.
 
 ## Limits
 
@@ -186,7 +216,9 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Tests that delete only touch fixtures under `target\tmp`, and a registry file of their own in there. One test imports a backup into `HKCU\Software\grf-test-*` and removes it again. The design is in [tasks/plan.md](tasks/plan.md).
+Tests that delete only touch fixtures under `target\tmp`, and a registry file of their own in there. One test imports a backup into `HKCU\Software\grf-test-*` and removes it again. Tests for Docker talk to a stand-in, never to the real one. The design is in [tasks/plan.md](tasks/plan.md).
+
+Everything that talks to Docker is in `crates/docker`. It knows nothing about Windows, and GitHub tests it on macOS and Linux as well, so a version of `grf` for another system can use it as it is.
 
 ### Release
 

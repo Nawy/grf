@@ -12,6 +12,7 @@ use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
+    docker::DockerScreen,
     list::{List, Row},
     page::{Ask, Page},
     review::Review,
@@ -19,6 +20,7 @@ use super::{
 use crate::{
     clean::{self, Log, Summary},
     delete::Mode,
+    docker::{self, Docker},
     files::{self, Group, Places, Subject},
     records::{Record, Registry, Tool},
     remove::{self, Outcome},
@@ -49,6 +51,8 @@ pub struct App {
     pub start: fn(&Path, &str) -> io::Result<()>,
     /// Starts `grf` with these arguments as administrator.
     pub restart: fn(&str) -> io::Result<()>,
+    /// Finds Docker on this computer.
+    pub docker: Arc<dyn Fn() -> Result<Docker, docker::Error> + Send + Sync>,
     /// In a search for old files, everything from this year on is fine.
     pub year: u16,
     /// Folder from the command line; without it the user picks a drive.
@@ -63,14 +67,16 @@ pub enum Choice {
     Records(Tool),
     /// Files of apps that are gone.
     Leftovers,
+    Docker,
 }
 
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 6] = [
     Choice::Files(Search::Garbage),
     Choice::Files(Search::OldFiles),
     Choice::Records(Tool::Apps),
     Choice::Leftovers,
     Choice::Records(Tool::Registry),
+    Choice::Docker,
 ];
 
 impl Choice {
@@ -146,6 +152,7 @@ pub enum Screen {
         subject: Subject,
         outcome: Result<trash::Outcome>,
     },
+    Docker(DockerScreen),
 }
 
 /// The choice of what to look for.
@@ -215,6 +222,7 @@ impl App {
             recycle: win::recycle,
             start: win::start,
             restart: win::run_as_administrator,
+            docker: Arc::new(Docker::local),
             year: win::current_year(),
             target: None,
             rules,
@@ -262,6 +270,9 @@ impl App {
 
     /// Whether the screen changes without any key press.
     pub fn is_animated(&self) -> bool {
+        if let Screen::Docker(screen) = &self.screen {
+            return screen.is_animated();
+        }
         matches!(
             self.screen,
             Screen::Scanning(_)
@@ -352,13 +363,19 @@ impl App {
                     other => other,
                 });
             }
+            Screen::Docker(screen) if screen.is_animated() => {
+                self.change_screen(|screen| match screen {
+                    Screen::Docker(screen) => screen.tick(),
+                    other => other,
+                });
+            }
             _ => {}
         }
         false
     }
 
     /// Replaces the screen with one made from its parts.
-    fn change_screen(&mut self, change: impl FnOnce(Screen) -> Screen) {
+    pub(super) fn change_screen(&mut self, change: impl FnOnce(Screen) -> Screen) {
         let placeholder = Screen::Start(Start::default());
         self.screen = change(std::mem::replace(&mut self.screen, placeholder));
     }
@@ -369,7 +386,10 @@ impl App {
         if ctrl_c
             && !matches!(
                 self.screen,
-                Screen::Cleaning(_) | Screen::Removing { .. } | Screen::Trashing { .. }
+                Screen::Cleaning(_)
+                    | Screen::Removing { .. }
+                    | Screen::Trashing { .. }
+                    | Screen::Docker(DockerScreen::Removing(_))
             )
         {
             self.quit = true;
@@ -520,6 +540,7 @@ impl App {
                 KeyCode::Char('q') => self.quit = true,
                 _ => {}
             },
+            Screen::Docker(_) => self.docker_key(key.code, ctrl_c),
             Screen::Done(_) => match key.code {
                 KeyCode::Enter => self.screen = Screen::Start(Start::default()),
                 KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
@@ -635,6 +656,7 @@ impl App {
             Choice::Files(search) => search,
             Choice::Records(tool) => return self.list(tool),
             Choice::Leftovers => return self.look(Subject::Leftovers, false),
+            Choice::Docker => return self.find_in_docker(),
         };
         let Some(target) = self.target.clone() else {
             self.screen = Screen::Pick(Picker::new(search));

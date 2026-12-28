@@ -1,6 +1,8 @@
 //! The interactive screens. `app` holds state and reacts to keys, `view` draws it.
 
 mod app;
+mod docker;
+mod docker_view;
 mod list;
 mod list_view;
 mod page;
@@ -21,6 +23,7 @@ use ratatui::{
 };
 
 pub use app::{App, Choice, Screen, Search};
+pub use docker::DockerScreen;
 pub use view::draw;
 
 use crate::{delete::Mode, files::Subject, records::Tool, report};
@@ -50,13 +53,15 @@ pub fn run_leftovers(mode: Mode) -> Result<()> {
 }
 
 /// Starts with what Docker keeps without need.
-pub fn run_docker(_mode: Mode) -> Result<()> {
-    bail!("the interactive screen for Docker is not there yet; use --list")
+pub fn run_docker(mode: Mode) -> Result<()> {
+    let mut app = App::new(mode, Search::rules);
+    app.find_in_docker();
+    run_app(app)
 }
 
 fn run_app(mut app: App) -> Result<()> {
     if !stdin().is_terminal() || !stdout().is_terminal() {
-        bail!("the interactive screen needs a terminal; try `grf scan`, `grf clean`, `grf apps --list`, `grf leftovers --list` or `grf registry --list`");
+        bail!("the interactive screen needs a terminal; try `grf scan`, `grf clean`, `grf apps --list`, `grf leftovers --list`, `grf registry --list` or `grf docker --list`");
     }
     // Also restores the terminal if anything panics.
     let mut terminal = ratatui::try_init()?;
@@ -71,6 +76,9 @@ fn run_app(mut app: App) -> Result<()> {
     }
     if let Screen::Trashed { outcome: Ok(outcome), .. } = &app.screen {
         report::trash_lines(outcome, app.elevated).iter().for_each(|line| println!("{line}"));
+    }
+    if let Screen::Docker(DockerScreen::Removed(Ok(outcome))) = &app.screen {
+        report::docker_lines(outcome).iter().for_each(|line| println!("{line}"));
     }
     result
 }

@@ -219,16 +219,19 @@ pub fn docker(version: &str, items: &[Item], out: &mut impl Write) -> Result<()>
     Ok(())
 }
 
+pub fn items(count: usize) -> String {
+    match count {
+        1 => "1 item".to_owned(),
+        count => format!("{} items", format::count(count as u64)),
+    }
+}
+
 pub fn docker_size(item: &Item) -> String {
     item.size.map_or_else(|| "unknown".to_owned(), format::bytes)
 }
 
 /// What became of the selected items of Docker.
 pub fn docker_lines(outcome: &docker::Outcome) -> Vec<String> {
-    let items = |count: usize| match count {
-        1 => "1 item".to_owned(),
-        count => format!("{} items", format::count(count as u64)),
-    };
     let (verb, about) = match outcome.mode {
         Mode::Delete => ("Removed", "about"),
         Mode::DryRun => ("Dry run: would remove", "freeing about"),

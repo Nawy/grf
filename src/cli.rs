@@ -21,7 +21,7 @@ use crate::{
 #[derive(Debug, Parser)]
 #[command(version, max_term_width = 90, args_conflicts_with_subcommands = true)]
 #[command(
-    after_help = "Run grf without arguments to look for garbage, old files, broken apps, dead registry entries or files of removed apps, and clean up."
+    after_help = "Run grf without arguments to look for garbage, old files, broken apps, files of removed apps, dead registry entries or what Docker does not use, and clean up."
 )]
 pub struct Cli {
     /// Drive or folder to search, such as C: or D:\Projects
