@@ -62,6 +62,11 @@ impl Server {
         self.state.lock().unwrap().usage = usage;
     }
 
+    /// Changes what Docker says about itself.
+    pub fn edit_about(&self, edit: impl FnOnce(&mut Value)) {
+        edit(&mut self.state.lock().unwrap().about);
+    }
+
     /// Everything but reading, in order.
     pub fn changes(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
@@ -142,6 +147,14 @@ impl State {
                 let name = name.strip_suffix("/json")?;
                 let image = self.list("Images").iter().find(|image| image["Id"] == *name)?;
                 Some((200, image.clone()))
+            }
+            ("GET", "containers") => {
+                let id = name.strip_suffix("/json")?;
+                let containers = self.list("Containers");
+                let container = containers.iter().find(|container| container["Id"] == *id)?;
+                let started = &container["Started"];
+                let state = json!({ "StartedAt": started, "FinishedAt": "2026-01-02T00:00:00Z" });
+                Some((200, json!({ "State": state })))
             }
             ("DELETE", "images") => {
                 let images = self.list("Images");
@@ -230,7 +243,9 @@ pub fn container(name: &str, image: &str, image_digit: char, state: &str) -> Val
     json!({
         "Id": format!("id-of-{name}"), "Names": [format!("/{name}")], "Image": image,
         "ImageID": id(image_digit), "State": state, "Status": "Exited (0) 2 weeks ago",
-        "SizeRw": 11, "SizeRootFs": 411,
+        "SizeRw": 11, "SizeRootFs": 411, "Mounts": [],
+        // Not part of the real answer; see `answer_for_one`.
+        "Started": "2026-01-01T00:00:00Z",
     })
 }
 

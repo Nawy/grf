@@ -66,7 +66,7 @@ fn refusals_are_counted_and_logged_and_the_rest_goes() {
     let (server, fixture) = (Server::start(), Fixture::new());
     let docker = server.connect().unwrap();
     let items = docker::find(&docker).unwrap();
-    server.refuse("DELETE /images/alpine", 409, "image is being\nused");
+    server.refuse(&format!("DELETE /images/{}", server::id('b')), 409, "image is being\nused");
     server.refuse("DELETE /containers", 500, "disk error");
     server.edit(|usage| usage["Volumes"][1]["UsageData"]["RefCount"] = 1.into());
     let outcome = run(&docker, &items, Mode::Delete, &fixture);
@@ -97,8 +97,8 @@ fn a_dry_run_notices_changes_too() {
 #[test]
 fn the_run_ends_when_docker_does() {
     let (server, fixture) = (Server::start(), Fixture::new());
-    // One for the version, two for the searches, three for the first image.
-    let left = AtomicUsize::new(6);
+    // One for the version, two for each of two searches, two for the first image.
+    let left = AtomicUsize::new(7);
     let docker = Docker::connect(move || match left.load(Relaxed) {
         0 => Err(io::ErrorKind::NotFound.into()),
         count => {

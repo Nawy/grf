@@ -9,6 +9,8 @@ pub enum Error {
     NoPermission,
     /// The user works with Docker on another computer.
     NotLocal(String),
+    /// Something else that speaks the same language, but means other things by it.
+    NotDocker(String),
     /// The settings of the `docker` command cannot be understood.
     Settings(String),
     /// Docker is there and refuses.
@@ -51,6 +53,9 @@ impl fmt::Display for Error {
                 "Docker is set to {address}. Only Docker on this computer can be cleaned: \
                  switch with `docker context use` or clear DOCKER_HOST"
             ),
+            Error::NotDocker(name) => {
+                write!(f, "this is {name}, not Docker. Only Docker can be cleaned")
+            }
             Error::Settings(why) => write!(f, "cannot read the settings of Docker: {why}"),
             Error::Refused { status, message } => {
                 write!(f, "Docker answered: {message} (status {status})")

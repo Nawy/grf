@@ -102,7 +102,10 @@ impl App {
         let Screen::Docker(screen) = &mut self.screen else { return };
         // The run ends after the current item and still shows its result.
         if let DockerScreen::Removing(removing) = screen {
-            if is_ctrl_c || matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+            // Docker may hang, and what it is doing goes on without us.
+            if is_ctrl_c && removing.stopping {
+                self.quit = true;
+            } else if is_ctrl_c || matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
                 removing.stopping = true;
                 removing.progress.cancel.store(true, Relaxed);
             }

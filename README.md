@@ -164,9 +164,11 @@ Nothing is selected at the start. Right before removing, `grf` searches again an
 | Unused volumes: may hold the only copy of data, such as a database | 3 Review | No. You have to type `CONFIRM` |
 
 - **In use stays.** An image counts as used if any container has it, running or stopped, or if another image is built on it. Nothing is ever stopped or removed by force, so Docker itself refuses what came into use in the meantime.
-- **Only what you saw.** Right before removing, `grf` asks again and keeps what has changed. The build cache is one item: all that is unused by then goes.
+- **Only what you saw.** Right before removing, `grf` asks again and keeps what has changed: a container that ran again, a volume with another size, an image with other names. The build cache is one item: all that is unused by then goes.
 - **Only this computer.** `grf` uses the same Docker as the `docker` command, but refuses addresses such as `ssh://` and `tcp://`, even `localhost`, because they may lead to a server.
 - **No undo.** Docker removes for good. Every run is logged.
+- **Mounted images.** If a container mounts an image as a folder (`--mount type=image`), no images are listed, because Docker does not tell which one it is.
+- **Podman** is not supported, because it describes its images differently.
 - **Networks** are not listed, because they take no space.
 
 Sizes are what an image does not share with others, so removing several can free more than shown.

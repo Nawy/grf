@@ -51,7 +51,10 @@ pub fn draw_docker(frame: &mut Frame, area: Rect, screen: &mut DockerScreen, mod
         }
         DockerScreen::Removing(removing) => {
             draw_removing(frame, area, removing, mode);
-            vec![("Esc", "stop")]
+            match removing.stopping {
+                true => vec![("Ctrl+C", "do not wait")],
+                false => vec![("Esc", "stop")],
+            }
         }
         DockerScreen::Removed(outcome) => {
             let (title, color, lines) = match outcome {

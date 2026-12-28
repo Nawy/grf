@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::{parse, Docker, Result};
+use crate::{http::escape, parse, Docker, Error, Result};
 
 /// In display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,16 +39,19 @@ pub struct Item {
     pub detail: String,
     /// Space that is freed at least, if Docker knows.
     pub size: Option<u64>,
-    /// All names of an image, or when a volume was created. Tells whether it is still
-    /// the same.
+    /// All names of an image, when a volume was created, or when a container last ran.
+    /// Tells whether it is still the same.
     pub(crate) marks: Vec<String>,
 }
 
 impl Item {
-    /// Whether this is what the user saw. Sizes may differ: removing one image changes
-    /// what others share, and the build cache is a sum.
+    /// Whether this is what the user saw.
     pub fn is_same(&self, other: &Item) -> bool {
+        // These hold data, and another size means other data. The size of an image only
+        // says how much others share, and the build cache is a sum.
+        let holds_data = matches!(self.kind, Kind::StoppedContainer | Kind::UnusedVolume);
         (self.kind, &self.id, &self.marks) == (other.kind, &other.id, &other.marks)
+            && (!holds_data || self.size == other.size)
     }
 }
 
@@ -105,6 +108,15 @@ struct Container {
     /// What it wrote itself. Left out if that is nothing.
     #[serde(default)]
     size_rw: i64,
+    #[serde(default, deserialize_with = "list")]
+    mounts: Vec<Mount>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Mount {
+    #[serde(default, rename = "Type")]
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -144,9 +156,38 @@ impl Docker {
     /// there are big volumes, because Docker has to measure them.
     pub fn unused(&self) -> Result<Vec<Item>> {
         let usage: Usage = parse(&self.request("GET", "/system/df")?)?;
-        let mut items = usage.unused();
+        let mut items = Vec::new();
+        for mut item in usage.unused() {
+            if item.kind == Kind::StoppedContainer {
+                match self.last_run(&item.id) {
+                    Ok(times) => item.marks = times,
+                    // Gone in the meantime.
+                    Err(Error::Refused { status: 404, .. }) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            items.push(item);
+        }
         items.sort_by(|a, b| (a.kind, b.size, &a.name).cmp(&(b.kind, a.size, &b.name)));
         Ok(items)
+    }
+
+    /// When a container was started and when it ended. Differs if it ran again.
+    pub(crate) fn last_run(&self, id: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Details {
+            state: State,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct State {
+            started_at: String,
+            finished_at: String,
+        }
+        let path = format!("/containers/{}/json", escape(id));
+        let Details { state } = parse(&self.request("GET", &path)?)?;
+        Ok(vec![state.started_at, state.finished_at])
     }
 }
 
@@ -155,8 +196,16 @@ impl Usage {
         let of_containers: HashSet<&str> =
             self.containers.iter().map(|container| &*container.image_id).collect();
         let parents: HashSet<&str> = self.images.iter().map(|image| &*image.parent_id).collect();
+        // Docker neither counts these nor tells which image it is: only a name, which may
+        // belong to another image by now. It would not refuse to remove it either.
+        let has_mounted_image = self
+            .containers
+            .iter()
+            .flat_map(|container| &container.mounts)
+            .any(|mount| mount.kind == "image");
         let is_unused = |image: &&Image| {
-            image.containers <= 0
+            !has_mounted_image
+                && image.containers <= 0
                 && !of_containers.contains(&*image.id)
                 && !parents.contains(&*image.id)
         };
@@ -173,12 +222,12 @@ impl Usage {
 
 impl Image {
     fn item(&self) -> Item {
-        let mut tags = real(&self.repo_tags);
-        tags.sort();
+        let tags = tags(&self.repo_tags);
         // An image that was asked for by its digest has no tag, but is no leftover.
-        let digests = real(&self.repo_digests);
-        let (kind, name) = match tags.first().or(digests.first()) {
-            Some(name) => (Kind::UnusedImage, name.clone()),
+        let digests = self.repo_tags.iter().chain(&self.repo_digests).map(|name| familiar(name));
+        let digest = digests.filter(|name| name.contains('@') && !is_none(name)).min();
+        let (kind, name) = match tags.first().map(|tag| &**tag).or(digest) {
+            Some(name) => (Kind::UnusedImage, name.to_owned()),
             None => (Kind::UntaggedImage, short(&self.id).to_owned()),
         };
         let detail = match tags.len() {
@@ -252,9 +301,26 @@ fn build_cache(records: &[Record]) -> Option<Item> {
     })
 }
 
-/// Older versions of Docker write `<none>` for a missing name.
-pub(crate) fn real(names: &[String]) -> Vec<String> {
-    names.iter().filter(|name| !name.starts_with("<none>")).cloned().collect()
+/// The names of an image that people gave it, in order. Depending on its version and
+/// storage, Docker mixes digests in, or writes Docker Hub names in full.
+pub(crate) fn tags(names: &[String]) -> Vec<String> {
+    let names = names.iter().map(|name| familiar(name));
+    let mut tags: Vec<String> =
+        names.filter(|name| !name.contains('@') && !is_none(name)).map(str::to_owned).collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+/// `docker.io/library/alpine:3` → `alpine:3`
+fn familiar(name: &str) -> &str {
+    let name = name.strip_prefix("docker.io/").unwrap_or(name);
+    name.strip_prefix("library/").unwrap_or(name)
+}
+
+/// Older versions of Docker write this for a missing name.
+fn is_none(name: &str) -> bool {
+    name.starts_with("<none>")
 }
 
 fn known(size: i64) -> Option<u64> {

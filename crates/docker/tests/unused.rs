@@ -91,3 +91,11 @@ fn an_empty_docker_is_fine_but_a_missing_list_is_not() {
     let error = server.connect().unwrap().unused().unwrap_err();
     assert!(matches!(error, Error::Unexpected(_)), "{error:?}");
 }
+
+#[test]
+fn with_an_image_mounted_into_a_container_no_image_is_listed() {
+    let mut usage = usage();
+    usage["Containers"][0]["Mounts"] = json!([{ "Type": "image", "Source": "tool:latest" }]);
+    let kinds: Vec<_> = unused(usage).iter().map(|item| item.kind).collect();
+    assert_eq!(kinds, [Kind::BuildCache, Kind::StoppedContainer, Kind::UnusedVolume]);
+}

@@ -50,8 +50,19 @@ impl Docker {
             api_version: String,
             #[serde(rename = "MinAPIVersion", default)]
             min_api_version: String,
+            #[serde(default, deserialize_with = "unused::list")]
+            components: Vec<Component>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Component {
+            name: String,
         }
         let about: About = parse(&http::request(connect()?, "GET", "/version")?)?;
+        // It leaves out the names and parents of images, so used ones would look unused.
+        if let Some(podman) = about.components.iter().find(|part| part.name.contains("Podman")) {
+            return Err(Error::NotDocker(podman.name.clone()));
+        }
         let newest = Version::parse(&about.api_version)
             .ok_or_else(|| Error::Unexpected("no API version".to_owned()))?;
         // Older ones do not know 1.44, and much newer ones may no longer know it.

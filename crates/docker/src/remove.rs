@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::{
     http::escape,
     parse,
-    unused::{list, real},
+    unused::{list, tags},
     Docker, Error, Item, Kind, Result,
 };
 
@@ -20,7 +20,12 @@ impl Docker {
             Kind::UntaggedImage | Kind::UnusedImage => self.remove_image(item)?,
             Kind::BuildCache => return self.prune_build_cache(),
             // Without `v`: its volumes stay, and are listed next time.
-            Kind::StoppedContainer => self.delete(&format!("/containers/{id}"))?,
+            Kind::StoppedContainer => {
+                if self.last_run(&item.id)? != item.marks {
+                    return Err(Error::Changed);
+                }
+                self.delete(&format!("/containers/{id}"))?;
+            }
             Kind::UnusedVolume => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "PascalCase")]
@@ -48,20 +53,24 @@ impl Docker {
         let path = format!("/images/{}", escape(&item.id));
         // A build may have moved a name to another image, or named this one.
         let now: Image = parse(&self.request("GET", &format!("{path}/json"))?)?;
-        let mut tags = real(&now.repo_tags);
-        tags.sort();
+        let tags = tags(&now.repo_tags);
         if tags != item.marks {
             return Err(Error::Changed);
         }
-        // By its ID alone, Docker only removes an image with more than one name by force.
-        for tag in &tags {
-            self.delete(&format!("/images/{}", escape(tag)))?;
+        // The ID is safest, because a name can move to another image at any time. But by its
+        // ID, Docker only removes an image with more than one name by force.
+        if tags.len() < 2 {
+            return self.delete(&path);
         }
-        match self.delete(&path) {
-            // It usually goes with its last name.
-            Err(Error::Refused { status: 404, .. }) if !tags.is_empty() => Ok(()),
+        let is_gone = |result| match result {
+            // Docker may remove several names, and then the image, along with one of them.
+            Err(Error::Refused { status: 404, .. }) => Ok(()),
             result => result,
+        };
+        for tag in &tags {
+            is_gone(self.delete(&format!("/images/{}", escape(tag))))?;
         }
+        is_gone(self.delete(&path))
     }
 
     fn prune_build_cache(&self) -> Result<u64> {

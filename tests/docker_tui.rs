@@ -143,7 +143,11 @@ fn leaving_while_something_is_removed_only_stops_the_run() {
         press(&mut app, KeyCode::Char('y'));
         app.key(KeyEvent::new(code, modifiers));
         assert!(!app.quit);
-        assert_shows(&mut app, &["Stopping after the current item"]);
+        assert_shows(&mut app, &["Stopping after the current item", "do not wait"]);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.quit);
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.quit, "Docker may hang");
         wait_for_result(&mut app);
     }
 }

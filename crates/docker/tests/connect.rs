@@ -21,6 +21,15 @@ fn the_newest_common_version_is_used() {
 }
 
 #[test]
+fn podman_is_not_taken_for_docker() {
+    let server = Server::start();
+    server.edit_about(|about| {
+        about["Components"] = serde_json::json!([{ "Name": "Podman Engine", "Version": "5.6.0" }]);
+    });
+    assert!(matches!(server.connect().err().unwrap(), Error::NotDocker(_)));
+}
+
+#[test]
 fn docker_that_still_starts_is_an_error_with_its_own_words() {
     let server = Server::start();
     server.refuse("GET /version", 503, "Docker Desktop is starting");
