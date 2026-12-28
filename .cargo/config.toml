@@ -1,3 +1,7 @@
 # Puts the C runtime into grf.exe, so it runs on a PC without the Visual C++ package.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Older versions ignore the flag that keeps a delete from following links.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"

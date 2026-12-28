@@ -2,8 +2,7 @@
 
 use std::{
     ffi::OsString,
-    fs, io,
-    os::windows::fs::MetadataExt,
+    fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -13,23 +12,17 @@ use std::{
     thread,
 };
 
-use anyhow::{bail, Context, Result};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
-    FILE_ATTRIBUTE_REPARSE_POINT,
-};
+use anyhow::{bail, Result};
 
 use crate::{
-    format, gate,
+    format,
+    platform::{
+        disk,
+        gate::{self, is_protected_name},
+        rules::{has_program, SKIPPED},
+    },
     rules::{Category, Entry, Folder, OldFiles, RuleSet},
 };
-
-/// Links lead elsewhere; the others are cloud files whose data is not on this disk.
-/// Windows hides the reparse flag of cloud files from most programs, hence the rest.
-const SKIPPED_ATTRIBUTES: u32 = FILE_ATTRIBUTE_REPARSE_POINT
-    | FILE_ATTRIBUTE_OFFLINE
-    | FILE_ATTRIBUTE_RECALL_ON_OPEN
-    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 const MAX_THREADS: usize = 16;
 /// Folders found between two frames of the interface; a full channel stops the walk.
@@ -78,11 +71,7 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn of(metadata: &fs::Metadata) -> Stamp {
-        Stamp {
-            size: metadata.file_size(),
-            created: metadata.creation_time(),
-            modified: metadata.last_write_time(),
-        }
+        disk::stamp(metadata)
     }
 }
 
@@ -147,7 +136,7 @@ impl Scan {
         let zone = match rules.scan_root(&root) {
             Folder::Zone(category) => Some(category),
             Folder::Plain => None,
-            Folder::Skip => bail!("Windows Update is running; try again later"),
+            Folder::Skip => bail!("{SKIPPED}"),
         };
         Scan::walk(rules, Job { zone, is_zone_root, program, ..Job::plain(root) })
     }
@@ -161,26 +150,15 @@ impl Scan {
         let cancel = Arc::new(AtomicBool::new(false));
         let walker = Walker { rules, progress: progress.clone(), cancel: cancel.clone(), sender };
         thread::spawn(move || {
-            pool.scope(|scope| walker.visit(scope, job));
+            if !walker.is_left_alone(&job) {
+                pool.scope(|scope| walker.visit(scope, job));
+            }
         });
         Ok(Scan { batches, progress, cancel })
     }
 }
 
-/// Turns user input such as `C`, `C:` or `.\folder` into the real path of a folder.
-pub fn resolve(target: &str) -> Result<PathBuf> {
-    let target = match target.trim_end_matches(['\\', '/']).as_bytes() {
-        [letter] | [letter, b':'] if letter.is_ascii_alphabetic() => {
-            format!("{}:\\", char::from(letter.to_ascii_uppercase()))
-        }
-        _ => target.to_owned(),
-    };
-    let path = fs::canonicalize(&target).with_context(|| format!("cannot open {target}"))?;
-    if !path.is_dir() {
-        bail!("{target} is not a folder");
-    }
-    Ok(path)
-}
+pub use disk::resolve;
 
 /// Old files of a project are needed as long as anyone uses the rest, which a search
 /// that starts inside of it would not see.
@@ -275,10 +253,7 @@ impl Walker {
             let job = Job { removable: old.is_old(folder), ..Job::plain(path) };
             scope.spawn(move |scope| self.visit(scope, job));
         }
-        let is_program = |file: &Entry| {
-            Path::new(&file.name).extension().is_some_and(|kind| kind.eq_ignore_ascii_case("exe"))
-        };
-        let program = files.iter().any(is_program).then(|| job.folder.clone());
+        let program = has_program(whole, &files).then(|| job.folder.clone());
         let count = files.len();
         let files: Vec<FoundFile> = files
             .into_iter()
@@ -305,15 +280,11 @@ impl Walker {
         }
         if let Some(zone) = parent.zone {
             let removable = self.rules.is_ripe(zone, folder);
-            let is_program = parent.is_zone_root && zone.is_temp();
+            let is_program = parent.is_zone_root && zone.has_program_folders();
             let program = is_program.then(|| path.clone());
-            return Some(Job {
-                folder: path,
-                zone: Some(zone),
-                removable,
-                is_zone_root: false,
-                program,
-            });
+            let job =
+                Job { folder: path, zone: Some(zone), removable, is_zone_root: false, program };
+            return (!is_program || !self.is_left_alone(&job)).then_some(job);
         }
         let zone = match self.rules.folder(&path) {
             Folder::Skip => return None,
@@ -324,7 +295,31 @@ impl Walker {
                 .filter(|&category| self.is_idle(&parent.folder, category)),
         };
         let removable = zone.is_some_and(Category::removes_zone_folder);
-        Some(Job { folder: path, zone, removable, is_zone_root: true, program: None })
+        // A program closes most of `node_modules` once it has read it, but it works in the
+        // project.
+        let program = zone
+            .filter(|zone| zone.is_of_one_program())
+            .map(|zone| if zone.removes_zone_folder() { &parent.folder } else { &path }.clone());
+        Some(Job { folder: path, zone, removable, is_zone_root: true, program })
+    }
+
+    /// Whether something in the folder of a program is too new, if that keeps all of it.
+    fn is_left_alone(&self, job: &Job) -> bool {
+        let (Some(zone), Some(program)) = (job.zone, &job.program) else { return false };
+        if !zone.is_old_as_a_whole() {
+            return false;
+        }
+        let mut pending = vec![program.clone()];
+        while let Some(folder) = pending.pop() {
+            let Ok(listing) = list(&folder) else { return true };
+            if self.cancel.load(Relaxed)
+                || listing.all().any(|item| !self.rules.is_ripe(zone, item))
+            {
+                return true;
+            }
+            pending.extend(listing.folders.iter().map(|item| folder.join(&item.name)));
+        }
+        false
     }
 
     /// Whether nothing in a project changed lately. Editing a file does not touch the
@@ -401,7 +396,7 @@ impl Walker {
     }
 
     fn passes_gate(&self, name: &OsString) -> bool {
-        let passes = !gate::is_protected_name(&name.to_string_lossy());
+        let passes = !is_protected_name(&name.to_string_lossy());
         if !passes {
             self.progress.gated.fetch_add(1, Relaxed);
         }
@@ -442,54 +437,57 @@ impl From<Entry> for FoundFile {
 pub(crate) struct Listing {
     pub files: Vec<Entry>,
     pub folders: Vec<Entry>,
-    /// Symlinks and junctions.
+    /// Symlinks and the like, which lead elsewhere.
     pub links: Vec<Entry>,
-    /// Cloud files and folders whose content is not on this disk.
+    /// Whatever has no content on this disk, such as files that are only in the cloud.
+    /// It is never entered or removed.
     pub online: Vec<Entry>,
 }
 
 impl Listing {
-    fn all(&self) -> impl Iterator<Item = &Entry> {
+    pub fn all(&self) -> impl Iterator<Item = &Entry> {
         [&self.files, &self.folders, &self.links, &self.online].into_iter().flatten()
     }
 }
 
-/// Lists a folder. On Windows the directory listing already
-/// carries sizes, times and attributes, so this needs no call per file.
-pub(crate) fn list(folder: &Path) -> io::Result<Listing> {
-    let mut listing = Listing::default();
-    for item in fs::read_dir(folder)? {
-        let item = item?;
-        let metadata = item.metadata()?;
-        let entry = Entry {
-            name: item.file_name(),
-            size: metadata.file_size(),
-            created: metadata.creation_time(),
-            modified: metadata.last_write_time(),
-        };
-        let kind = if metadata.is_symlink() {
-            &mut listing.links
-        } else if metadata.file_attributes() & SKIPPED_ATTRIBUTES != 0 {
-            &mut listing.online
-        } else if metadata.is_dir() {
-            &mut listing.folders
-        } else {
-            &mut listing.files
-        };
-        kind.push(entry);
-    }
-    Ok(listing)
-}
+/// Lists a folder.
+pub(crate) use disk::list;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::win;
 
-    /// Tests use real system paths, so they only call what never touches the disk.
+    /// Real system paths. `walked` leads to garbage and `closed` does not.
+    struct Paths {
+        root: &'static str,
+        walked: &'static str,
+        closed: [&'static str; 2],
+        protected_files: [(&'static str, &'static str); 2],
+        other_disk: &'static str,
+    }
+
+    const PATHS: Paths = if cfg!(windows) {
+        Paths {
+            root: r"C:\",
+            walked: "Windows",
+            closed: ["Program Files", "Boot"],
+            protected_files: [(r"C:\", "pagefile.sys"), (r"C:\Users\Dev", "NTUSER.DAT")],
+            other_disk: r"D:\",
+        }
+    } else {
+        Paths {
+            root: "/",
+            walked: "private",
+            closed: ["System", "Applications"],
+            protected_files: [("/private/var/vm", "sleepimage"), ("/Users/me", "a.keychain")],
+            other_disk: "/Volumes/Disk",
+        }
+    };
+
+    /// These tests only call what never touches the disk.
     fn walker() -> (Walker, Receiver<Batch>) {
         let (sender, batches) = sync_channel(10);
-        let rules = RuleSet::new("?:", win::now(), false);
+        let rules = RuleSet::new("?:", 1000 * crate::rules::DAY, None);
         let walker = Walker { rules, progress: Arc::default(), cancel: Arc::default(), sender };
         (walker, batches)
     }
@@ -501,25 +499,21 @@ mod tests {
     #[test]
     fn protected_folders_are_not_entered() {
         let (walker, _batches) = walker();
-        let enters = |parent: &str, name: &str| {
-            let parent = Job::plain(parent.into());
-            walker.enter(&parent, &[], &entry(name)).is_some()
-        };
-        assert!(enters(r"C:\", "Windows"), "leads to Windows\\Temp");
-        assert!(enters(r"C:\Windows", "Temp"));
-        assert!(!enters(r"C:\Windows", "System32"));
-        assert!(!enters(r"C:\", "Program Files"));
+        let root = Job::plain(PATHS.root.into());
+        let enters = |name: &str| walker.enter(&root, &[], &entry(name)).is_some();
+        assert!(enters(PATHS.walked));
+        assert_eq!(PATHS.closed.map(enters), [false; 2]);
         assert_eq!(walker.progress.gated.load(Relaxed), 2);
     }
 
     #[test]
     fn protected_loose_files_are_not_reported() {
         let (walker, batches) = walker();
-        walker.report_loose_files(Path::new(r"C:\"), &[entry("pagefile.sys")]);
-        walker.report_loose_files(Path::new(r"C:\Windows"), &[entry("setup.dmp")]);
-        walker.report_loose_files(Path::new(r"C:\Users\Dev"), &[entry("NTUSER.DAT")]);
-        assert_eq!(walker.progress.gated.load(Relaxed), 3);
-        walker.report_loose_files(Path::new(r"D:\"), &[entry("video.mkv")]);
+        for (folder, name) in PATHS.protected_files {
+            walker.report_loose_files(Path::new(folder), &[entry(name)]);
+        }
+        assert_eq!(walker.progress.gated.load(Relaxed), 2);
+        walker.report_loose_files(Path::new(PATHS.other_disk), &[entry("video.mkv")]);
         assert_eq!(batches.recv().unwrap().category, Category::LargeFiles);
         assert!(batches.try_recv().is_err());
     }

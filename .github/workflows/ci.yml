@@ -14,8 +14,13 @@ env:
 
 jobs:
   lint:
-    name: Format and lint
-    runs-on: windows-latest
+    name: Format and lint (${{ matrix.os }})
+    # Each system has code of its own.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,8 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: x64, os: windows-latest }
-          - { name: arm64, os: windows-11-arm }
+          - { name: Windows x64, os: windows-latest }
+          - { name: Windows arm64, os: windows-11-arm }
+          - { name: macOS arm64, os: macos-latest }
+          - { name: macOS x64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -47,14 +54,10 @@ jobs:
       - run: cargo test --locked --no-fail-fast
 
   docker-part:
-    name: Docker part (${{ matrix.os }})
-    # grf itself needs Windows. The part that talks to Docker has to work anywhere;
-    # the jobs above cover it on Windows.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    name: Docker part (Linux)
+    # grf itself does not run on Linux. The part that talks to Docker has to work
+    # anywhere; the jobs above cover it on Windows and macOS.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,8 +69,12 @@ jobs:
       - run: cargo test --locked -p grf-docker --no-fail-fast
 
   oldest-rust:
-    name: Oldest supported Rust
-    runs-on: windows-latest
+    name: Oldest supported Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,8 +100,8 @@ jobs:
         with:
           command: check advisories
 
-  package:
-    name: Package (${{ matrix.name }})
+  package-windows:
+    name: Package (Windows ${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
@@ -130,4 +137,38 @@ jobs:
         with:
           name: ${{ env.PACKAGE }}
           path: ${{ env.PACKAGE }}.zip
+          if-no-files-found: error
+
+  package-macos:
+    name: Package (macOS ${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: x64, os: macos-15-intel, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      PACKAGE: grf-macos-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      # No cache: what people download is built from nothing but this commit.
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Try the program and pack it
+        run: |
+          mkdir package
+          cp "target/$TARGET/release/grf" README.md package
+          ./package/grf --version
+          ./package/grf drives
+          ./package/grf apps --list > /dev/null
+          tar -czf "$PACKAGE.tar.gz" -C package grf README.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.tar.gz
           if-no-files-found: error

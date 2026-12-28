@@ -14,20 +14,19 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::{
     app::{App, Choice, Cleaning, Confirm, Picker, Scanning, Screen, Search, Start, CONFIRM_WORD},
     docker_view::draw_docker,
-    list_view::{draw_list, draw_outcome, draw_question},
-    page::Ask,
-    page_view::{draw_ask, draw_page, draw_trashed},
     review::{Ages, Review},
 };
 use crate::{
     clean::Summary,
     delete::Mode,
     format,
-    records::Tool,
+    platform::{
+        api, text,
+        tui::{draw_apps, MENU},
+    },
     report,
     rules::{Category, RiskLevel, CATEGORIES},
     tree::{Row, Tally, Tree},
-    win,
 };
 
 const DIALOG_WIDTH: u16 = 90;
@@ -41,13 +40,10 @@ pub const CURSOR: Style = Style::new().fg(Color::White).bg(Color::Indexed(238));
 pub type Keys = Vec<(&'static str, &'static str)>;
 
 /// Keys of a list, with those in the middle that only some lists have.
-pub fn list_keys(special: &[(&'static str, &'static str)], elevated: bool) -> Keys {
+pub fn list_keys(special: &[(&'static str, &'static str)]) -> Keys {
     let mut keys =
         vec![("↑↓", "move"), ("←→", "fold"), ("Space", "select"), ("a", "all"), ("d", "remove")];
     keys.extend(special);
-    if !elevated {
-        keys.push(("r", "as administrator"));
-    }
     keys.extend([("Esc", "back"), ("q", "quit")]);
     keys
 }
@@ -83,71 +79,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let line = centered(body, body.width, 1);
             frame.render_widget(Line::from("Sorting the results…".bold()).centered(), line);
             &[("Esc", "back"), ("q", "quit")]
-        }
-        Screen::Finding { .. } => {
-            let line = centered(body, body.width, 1);
-            frame.render_widget(Line::from("Reading the registry…".bold()).centered(), line);
-            &[("Esc", "back"), ("q", "quit")]
-        }
-        Screen::List(list) => {
-            draw_list(frame, body, list, app.elevated);
-            let special: &[_] = if list.tool == Tool::Apps { &[("i", "files")] } else { &[] };
-            list_keys_shown = list_keys(special, app.elevated);
-            &list_keys_shown
-        }
-        Screen::Question { list, shown } => {
-            draw_list(frame, body, list, app.elevated);
-            *shown = draw_question(frame, body, list, app.mode, app.elevated);
-            if *shown {
-                &[("y", "remove"), ("Esc", "back")]
-            } else {
-                &[("Enlarge the window", "to continue"), ("Esc", "back")]
-            }
-        }
-        Screen::Removing { .. } => {
-            let line = centered(body, body.width, 1);
-            frame.render_widget(Line::from("Saving and removing…".bold()).centered(), line);
-            &[]
-        }
-        Screen::Removed { outcome, .. } => {
-            draw_outcome(frame, body, outcome, app.elevated);
-            &[("Enter", "back to the list"), ("Esc", "start"), ("q", "quit")]
-        }
-        Screen::Looking { .. } => {
-            let line = centered(body, body.width, 1);
-            frame.render_widget(Line::from("Looking for files…".bold()).centered(), line);
-            &[("Esc", "back"), ("q", "quit")]
-        }
-        Screen::Files(page) => {
-            draw_page(frame, body, page, app.elevated);
-            if let Some(ask) = &page.ask {
-                page.shown = draw_ask(frame, body, page, ask, app.mode, app.elevated);
-            }
-            match &page.ask {
-                None => {
-                    list_keys_shown = list_keys(&[("u", "uninstall")], app.elevated);
-                    &list_keys_shown
-                }
-                Some(Ask::Uninstalling { .. }) => &[("Enter", "search again"), ("Esc", "back")],
-                Some(_) if !page.shown => &[("Enlarge the window", "to continue"), ("Esc", "back")],
-                Some(Ask::Remove) => &[("y", "remove"), ("Esc", "back")],
-                Some(Ask::Uninstall { .. }) => &[("y", "uninstall"), ("Esc", "back")],
-            }
-        }
-        Screen::Trashing { .. } => {
-            let lines = vec![
-                Line::from("Moving to the Recycle Bin…".bold()).centered(),
-                Line::from(
-                    "If something is too big for it, Windows asks you in a window".dark_gray(),
-                )
-                .centered(),
-            ];
-            frame.render_widget(Paragraph::new(lines), centered(body, body.width, 2));
-            &[]
-        }
-        Screen::Trashed { outcome, .. } => {
-            draw_trashed(frame, body, outcome, app.elevated);
-            &[("Enter", "back to the list"), ("Esc", "start"), ("q", "quit")]
         }
         Screen::Review(review) => {
             draw_review(frame, body, review);
@@ -187,6 +118,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_cleaning(frame, body, cleaning, app.mode);
             &[("Esc", "stop")]
         }
+        Screen::Apps(screen) => {
+            list_keys_shown = draw_apps(frame, body, screen, app.mode, app.elevated);
+            &list_keys_shown
+        }
         Screen::Docker(screen) => {
             list_keys_shown = draw_docker(frame, body, screen, app.mode);
             &list_keys_shown
@@ -207,7 +142,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         badges.push(" DRY RUN ".bold().fg(Color::Black).bg(Color::Yellow));
         badges.push(" ".into());
     }
-    badges.push(if app.elevated { "administrator ".into() } else { "standard user ".dark_gray() });
+    badges.push(if app.elevated {
+        format!("{} ", text::FULL_ACCESS).into()
+    } else {
+        format!("{} ", text::LIMITED_ACCESS).dark_gray()
+    });
     frame.render_widget(title, area);
     frame.render_widget(Line::from(badges).alignment(Alignment::Right), area);
 }
@@ -223,37 +162,26 @@ fn key_hints(keys: &[(&'static str, &'static str)]) -> Line<'static> {
 
 fn draw_start(frame: &mut Frame, area: Rect, start: &Start, choice: Choice, year: u16) {
     const WIDTH: u16 = 78;
-    let options = [
-        (
-            Choice::Files(Search::Garbage),
+    let menu = |tool| MENU.iter().find(|item| item.tool == tool).expect("every tool is there");
+    let options = Choice::all().into_iter().map(|choice| match choice {
+        Choice::Files(Search::Garbage) => (
+            choice,
             "Garbage files",
             Line::from("Caches, temporary files, unused build output and more"),
         ),
-        (
-            Choice::Files(Search::OldFiles),
+        Choice::Files(Search::OldFiles) => (
+            choice,
             "Old files",
             Line::from(vec![
                 "Not touched since ".into(),
                 format!("‹ January {year} ›").bold().fg(ACCENT),
             ]),
         ),
-        (
-            Choice::Records(Tool::Apps),
-            Tool::Apps.title(),
-            Line::from("See what they keep on the disk, remove broken ones"),
-        ),
-        (
-            Choice::Leftovers,
-            "File leftovers",
-            Line::from("Folders, settings and logs of apps that are gone"),
-        ),
-        (
-            Choice::Records(Tool::Registry),
-            Tool::Registry.title(),
-            Line::from("Find entries of programs that no longer exist"),
-        ),
-        (Choice::Docker, "Docker", Line::from("Images, build cache and more that nothing uses")),
-    ];
+        Choice::Apps(tool) => (choice, menu(tool).title, Line::from(menu(tool).text)),
+        Choice::Docker => {
+            (choice, "Docker", Line::from("Images, build cache and more that nothing uses"))
+        }
+    });
     let mut lines = Vec::new();
     for (option, name, text) in options {
         let selected = option == choice;
@@ -272,20 +200,9 @@ fn draw_start(frame: &mut Frame, area: Rect, start: &Start, choice: Choice, year
         }
         Choice::Files(Search::OldFiles) => [
             format!("Files from {year} on are fine. Older ones are listed for you to review."),
-            "Windows, installed programs and their settings are left out.".into(),
+            text::LEFT_OUT_OF_OLD_FILES.into(),
         ],
-        Choice::Records(Tool::Apps) => [
-            "All installed apps with a mark. Broken ones can be removed with their files.".into(),
-            "Whatever you remove can be brought back.".into(),
-        ],
-        Choice::Leftovers => [
-            "Grouped by app. Nothing that an installed app may use is offered.".into(),
-            "What you remove goes to the Recycle Bin.".into(),
-        ],
-        Choice::Records(Tool::Registry) => [
-            "Only places where nothing else depends on the entry are searched.".into(),
-            "What you remove is saved first, so you can bring it back.".into(),
-        ],
+        Choice::Apps(tool) => menu(tool).notes.map(str::to_owned),
         Choice::Docker => [
             "Untagged images are selected for you, the rest is up to you.".into(),
             "Docker has to be running. What a container needs is not offered.".into(),
@@ -314,6 +231,7 @@ fn draw_start(frame: &mut Frame, area: Rect, start: &Start, choice: Choice, year
 fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker) {
     const WIDTH: u16 = 78;
     let mut lines = Vec::new();
+    let room = picker.drives.iter().map(|drive| drive.root.width()).max().unwrap_or(0).clamp(3, 18);
     for (index, drive) in picker.drives.iter().enumerate() {
         let used = drive.used_ratio();
         let bar_color = match used {
@@ -324,7 +242,7 @@ fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker) {
         let selected = index == picker.cursor;
         let line = Line::from(vec![
             Span::raw(if selected { " ▸ " } else { "   " }).fg(ACCENT),
-            format!("{:<4}", drive.root).bold(),
+            pad_end(&truncate_middle(&drive.root, room), room + 1).bold(),
             pad_end(&truncate_middle(&drive.label, 14), 15).into(),
             Span::raw(format!("{:<6}", drive.filesystem)).dim(),
             format!("[{}]", format::bar(used, 14)).fg(bar_color),
@@ -402,7 +320,7 @@ fn draw_old_card(frame: &mut Frame, area: Rect, total: Tally, since: u64) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(age_color(1.0))
-        .title(format!(" Not touched since {} ", win::date(since)).bold())
+        .title(format!(" Not touched since {} ", api::date(since)).bold())
         .padding(Padding::horizontal(1));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -491,7 +409,7 @@ fn draw_review(frame: &mut Frame, area: Rect, review: &mut Review) {
 fn old_heading(tree: &Tree, ages: &Ages) -> Line<'static> {
     let mut spans = vec![
         " Not touched since ".into(),
-        win::date(ages.since).bold(),
+        api::date(ages.since).bold(),
         ", ".into(),
         "oldest".fg(age_color(1.0)),
         " first".into(),
@@ -557,7 +475,7 @@ fn tree_row(tree: &Tree, ages: Option<&Ages>, row: &Row, width: usize) -> Line<'
     let mut style = Style::new();
     if let (Some(ages), 1..) = (ages, row.depth) {
         let touched = tree.touched(row.id);
-        figures.push_str(&format!(" {} ", win::date(touched)));
+        figures.push_str(&format!(" {} ", api::date(touched)));
         style = style.fg(age_color(ages.of(touched)));
     } else if ages.is_some() {
         figures.push_str(&" ".repeat(12));
@@ -589,7 +507,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, confirm: &mut Confirm, mode: Mode
     }
     lines.push(Line::default());
     lines.push(match mode {
-        Mode::Delete => "Files are removed permanently, not moved to the Recycle Bin.".into(),
+        Mode::Delete => text::NOT_IN_TRASH.into(),
         Mode::DryRun => "Dry run: every step is checked and logged, no file is removed.".into(),
     });
     let restricted: Tally = CATEGORIES
@@ -599,9 +517,10 @@ fn draw_confirm(frame: &mut Frame, area: Rect, confirm: &mut Confirm, mode: Mode
         .sum();
     if restricted.files > 0 && !elevated {
         let note = format!(
-            "{} ({}) may be kept: they need administrator rights.",
+            "{} ({}) may be kept: {}.",
             format::files(restricted.files),
-            format::bytes(restricted.bytes)
+            format::bytes(restricted.bytes),
+            text::NEEDS_ACCESS
         );
         lines.push(note.yellow().into());
     }
@@ -719,7 +638,7 @@ pub fn pad_end(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(width.saturating_sub(text.width())))
 }
 
-/// Shortens `C:\Users\Dev\AppData\Cache` to `C:\Users\…\Cache`, keeping both ends.
+/// Shortens `/Users/me/code/app/target` to `/Users/me/…/target`, keeping both ends.
 pub fn truncate_middle(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();

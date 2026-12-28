@@ -56,14 +56,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: grf-windows-*
+          pattern: grf-*
           path: dist
           merge-multiple: true
-      - name: Add checksums and the installer
+      - name: Add checksums and the installers
         run: |
-          cp install.ps1 dist/
+          cp install.ps1 install.sh dist/
           cd dist
-          sha256sum grf-windows-x64.zip grf-windows-arm64.zip > SHA256SUMS
+          sha256sum grf-windows-x64.zip grf-windows-arm64.zip grf-macos-arm64.tar.gz grf-macos-x64.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -76,7 +76,7 @@ jobs:
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "grf $TAG" --generate-notes
 
-  try:
+  try-windows:
     name: Install it like a user (${{ matrix.os }})
     needs: [version, publish]
     strategy:
@@ -100,3 +100,23 @@ jobs:
       - name: Update with PowerShell 7
         shell: pwsh
         run: *install
+
+  try-macos:
+    name: Install it like a user (${{ matrix.os }})
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Install, then update
+        run: |
+          for run in install update; do
+            curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" | sh
+            found=$("$HOME/.local/bin/grf" --version)
+            [ "v${found#grf }" = "$TAG" ] || { echo "expected $TAG, got $found"; exit 1; }
+          done

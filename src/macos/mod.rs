@@ -1,0 +1,24 @@
+//! Everything about macOS.
+
+use std::{env, path::PathBuf};
+
+pub mod api;
+pub mod apps;
+pub mod cli;
+pub mod delete;
+pub mod disk;
+pub mod files;
+pub mod gate;
+pub mod in_use;
+pub mod report;
+pub mod rules;
+pub mod text;
+pub mod trash;
+pub mod tui;
+
+pub const LINE_END: &str = "\n";
+
+/// A folder that exists, and the one for logs below it.
+pub fn log_folder() -> Option<(PathBuf, &'static str)> {
+    Some((PathBuf::from(env::var_os("HOME")?).join("Library"), "Logs/grf"))
+}

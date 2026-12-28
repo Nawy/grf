@@ -2,15 +2,22 @@
 
 use std::{borrow::Cow, path::Path};
 
-/// Shows a path without the `\\?\` prefix used internally for long paths.
+/// Shows a path without the `\\?\` prefix used internally for long paths. File names can
+/// contain control characters, which would garble the terminal.
 pub fn path(path: &Path) -> Cow<'_, str> {
     match path.to_string_lossy() {
+        text if text.contains(char::is_control) => Cow::Owned(one_line(&text)),
         Cow::Borrowed(text) => Cow::Borrowed(text.strip_prefix(r"\\?\").unwrap_or(text)),
         Cow::Owned(text) => Cow::Owned(text.trim_start_matches(r"\\?\").to_owned()),
     }
 }
 
-/// Formats a byte count with binary units, matching what Explorer shows.
+/// Line breaks would garble a list, and other control characters the terminal.
+pub fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+/// Formats a byte count with binary units, as they are common for disks.
 pub fn bytes(count: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if count < 1024 {
