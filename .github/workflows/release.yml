@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          tag="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "grf").version')"
           tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
           if grep -qxF "$tag" <<< "$tags"; then is_new=false; else is_new=true; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

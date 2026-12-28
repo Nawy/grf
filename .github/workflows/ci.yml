@@ -46,6 +46,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --no-fail-fast
 
+  docker-part:
+    name: Docker part (${{ matrix.os }})
+    # grf itself needs Windows. The part that talks to Docker has to work anywhere;
+    # the jobs above cover it on Windows.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked -p grf-docker --all-targets -- -D warnings
+      - run: cargo test --locked -p grf-docker --no-fail-fast
+
   oldest-rust:
     name: Oldest supported Rust
     runs-on: windows-latest
