@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::{
     clean::Summary,
     delete::{Mode, Refusal},
+    docker::{self, Item, Kind},
     files::Group,
     format,
     headless::ScanResult,
@@ -187,6 +188,71 @@ pub fn groups(groups: &[Group], out: &mut impl Write) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What Docker keeps without need, by kind.
+pub fn docker(version: &str, items: &[Item], out: &mut impl Write) -> Result<()> {
+    writeln!(out, "Docker {version}")?;
+    if items.is_empty() {
+        return Ok(writeln!(out, "\nNothing unused found")?);
+    }
+    for kind in Kind::ALL {
+        let of_kind = || items.iter().filter(|item| item.kind == kind);
+        if of_kind().next().is_none() {
+            continue;
+        }
+        let info = docker::info(kind);
+        let bytes = format::bytes(of_kind().filter_map(|item| item.size).sum());
+        writeln!(
+            out,
+            "\n{} ({}), {}, {bytes}: {}",
+            info.title,
+            of_kind().count(),
+            info.level.name(),
+            info.hint
+        )?;
+        for item in of_kind() {
+            let line = format!("  {:>10}  {:<44}  {}", docker_size(item), item.name, item.detail);
+            writeln!(out, "{}", line.trim_end())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn docker_size(item: &Item) -> String {
+    item.size.map_or_else(|| "unknown".to_owned(), format::bytes)
+}
+
+/// What became of the selected items of Docker.
+pub fn docker_lines(outcome: &docker::Outcome) -> Vec<String> {
+    let items = |count: usize| match count {
+        1 => "1 item".to_owned(),
+        count => format!("{} items", format::count(count as u64)),
+    };
+    let (verb, about) = match outcome.mode {
+        Mode::Delete => ("Removed", "about"),
+        Mode::DryRun => ("Dry run: would remove", "freeing about"),
+    };
+    let mut lines = vec![format!(
+        "{verb} {}, {about} {}",
+        items(outcome.removed),
+        format::bytes(outcome.bytes)
+    )];
+    if let Some(why) = &outcome.stopped {
+        lines.push(format!("Ended early: {why}"));
+    }
+    for (reason, count) in &outcome.kept {
+        lines.push(format!("Kept {}: {reason}", items(*count)));
+    }
+    if outcome.mode == Mode::Delete && outcome.bytes > 0 {
+        lines.push(
+            "Docker can use the space again. Docker Desktop may not give it back to the drive \
+             by itself; the README tells how"
+                .to_owned(),
+        );
+    }
+    lines.push(format!("Log: {}", format::path(&outcome.log)));
+    lines
 }
 
 /// What became of the selected registry entries.

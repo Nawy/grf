@@ -7,6 +7,7 @@ pub mod apps;
 pub mod clean;
 pub mod cli;
 pub mod delete;
+pub mod docker;
 pub mod files;
 pub mod format;
 pub mod gate;

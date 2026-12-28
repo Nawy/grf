@@ -8,6 +8,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::{
     clean::Log,
     delete::Mode,
+    docker::{self, Docker},
     files::{self, Places, Subject},
     headless,
     records::{Registry, Tool},
@@ -51,6 +52,8 @@ enum Command {
     Registry(ListArgs),
     /// Find files that apps left behind, grouped by app
     Leftovers(ListArgs),
+    /// Find images, build cache and more that Docker keeps without need
+    Docker(ListArgs),
     /// List local drives and their free space
     Drives,
 }
@@ -115,6 +118,13 @@ impl Cli {
                 let registry = Registry::of_this_pc();
                 let groups = files::find(&registry, &Places::of_this_pc(), &Subject::Leftovers)?;
                 report::groups(&groups, &mut out)?;
+            }
+            Command::Docker(args) => {
+                if !args.list {
+                    return tui::run_docker(mode(args.dry_run));
+                }
+                let docker = Docker::local()?;
+                report::docker(docker.version(), &docker::find(&docker)?, &mut out)?;
             }
             Command::Drives => report::drives(&win::drives(), &mut out)?,
         }
