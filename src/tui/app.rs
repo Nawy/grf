@@ -116,10 +116,10 @@ pub enum Screen {
         tool: Tool,
         worker: JoinHandle<Result<Vec<Record>>>,
     },
-    List(List),
+    List(List<Record>),
     /// Asks before anything in the list is removed. See [`Confirm::shown`].
     Question {
-        list: List,
+        list: List<Record>,
         shown: bool,
     },
     Removing {

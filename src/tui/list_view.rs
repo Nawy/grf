@@ -10,17 +10,48 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    list::{List, Row},
+    list::{Entry, List, Row},
     view::{draw_dialog, pad_end, truncate_middle, ACCENT, CURSOR},
 };
 use crate::{
     delete::Mode,
-    records::{Root, Section, Tool, SECTIONS},
+    records::{Record, Root, Section, Tool, SECTIONS},
     remove::Outcome,
     report,
 };
 
-pub fn draw_list(frame: &mut Frame, area: Rect, list: &mut List, elevated: bool) {
+pub fn draw_list(frame: &mut Frame, area: Rect, list: &mut List<Record>, elevated: bool) {
+    let details = match list.current() {
+        Some(Row::Section(section)) => [section.info().hint.to_owned(), String::new()],
+        Some(Row::Record(index)) => {
+            let record = &list.records[index];
+            [record.reason.clone(), record.place.to_string()]
+        }
+        None => Default::default(),
+    };
+    let (title, status) = (title(list), status(list, elevated));
+    draw_rows(frame, area, list, "Nothing broken here", |list, row, width| match row {
+        Row::Section(section) => section_row(list, section),
+        Row::Record(record) => record_row(list, record, elevated, width),
+    })
+    .draw_texts(frame, title, details, status);
+}
+
+/// The lines around the rows of a list.
+pub struct Around {
+    heading: Rect,
+    details: [Rect; 2],
+    total: Rect,
+}
+
+/// Draws the visible rows, and rules above and below.
+pub fn draw_rows<T: Entry>(
+    frame: &mut Frame,
+    area: Rect,
+    list: &mut List<T>,
+    if_empty: &'static str,
+    draw_row: impl Fn(&List<T>, Row<T::Section>, usize) -> Line<'static>,
+) -> Around {
     let [heading, top_rule, body, bottom_rule, detail, place, total] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -31,20 +62,15 @@ pub fn draw_list(frame: &mut Frame, area: Rect, list: &mut List, elevated: bool)
         Constraint::Length(1),
     ])
     .areas(area);
-    frame.render_widget(title(list), heading);
     for rule in [top_rule, bottom_rule] {
         frame.render_widget("─".repeat(rule.width.into()).dark_gray(), rule);
     }
 
     list.fit(body.height.into());
-    let width = usize::from(body.width);
     let visible = list.rows.iter().enumerate().skip(list.offset).take(body.height.into());
     let lines: Vec<Line> = visible
         .map(|(index, row)| {
-            let line = match *row {
-                Row::Section(section) => section_row(list, section),
-                Row::Record(record) => record_row(list, record, elevated, width),
-            };
+            let line = draw_row(list, *row, body.width.into());
             if index == list.cursor {
                 line.style(CURSOR)
             } else {
@@ -53,25 +79,30 @@ pub fn draw_list(frame: &mut Frame, area: Rect, list: &mut List, elevated: bool)
         })
         .collect();
     if lines.is_empty() {
-        frame.render_widget(Line::from("Nothing broken here".dark_gray()).centered(), body);
+        frame.render_widget(Line::from(if_empty.dark_gray()).centered(), body);
     }
     frame.render_widget(Paragraph::new(lines), body);
-
-    let (first, second) = match list.current() {
-        Some(Row::Section(section)) => (section.info().hint.to_owned(), String::new()),
-        Some(Row::Record(index)) => {
-            let record = &list.records[index];
-            (record.reason.clone(), record.place.to_string())
-        }
-        None => Default::default(),
-    };
-    let room = width.saturating_sub(2);
-    frame.render_widget(format!(" {}", truncate_middle(&first, room)), detail);
-    frame.render_widget(format!(" {}", truncate_middle(&second, room)).dark_gray(), place);
-    frame.render_widget(status(list, elevated), total);
+    Around { heading, details: [detail, place], total }
 }
 
-fn title(list: &List) -> Line<'static> {
+impl Around {
+    pub fn draw_texts(
+        self,
+        frame: &mut Frame,
+        heading: Line,
+        [first, second]: [String; 2],
+        total: Line,
+    ) {
+        let [detail, place] = self.details;
+        let room = usize::from(detail.width).saturating_sub(2);
+        frame.render_widget(heading, self.heading);
+        frame.render_widget(format!(" {}", truncate_middle(&first, room)), detail);
+        frame.render_widget(format!(" {}", truncate_middle(&second, room)).dark_gray(), place);
+        frame.render_widget(total, self.total);
+    }
+}
+
+fn title(list: &List<Record>) -> Line<'static> {
     let broken = (0..list.records.len()).filter(|&index| list.is_removable(index)).count();
     match list.tool {
         Tool::Apps => Line::from(vec![
@@ -87,7 +118,7 @@ fn title(list: &List) -> Line<'static> {
     }
 }
 
-fn status(list: &List, elevated: bool) -> Line<'static> {
+fn status(list: &List<Record>, elevated: bool) -> Line<'static> {
     if let Some(error) = &list.error {
         return format!(" {error}").red().into();
     }
@@ -101,11 +132,23 @@ fn status(list: &List, elevated: bool) -> Line<'static> {
     Line::from(spans)
 }
 
-fn section_row(list: &List, section: Section) -> Line<'static> {
+fn section_row(list: &List<Record>, section: Section) -> Line<'static> {
+    let info = section.info();
+    section_line(list, section, info.removable, info.title, color(section))
+}
+
+/// `▾ [-] title (count)`
+pub fn section_line<T: Entry>(
+    list: &List<T>,
+    section: T::Section,
+    is_removable: bool,
+    title: &str,
+    color: Color,
+) -> Line<'static> {
     let arrow = if list.is_folded(section) { "▸" } else { "▾" };
     let (selected, all) = list.count(section);
     let checkbox = match selected {
-        _ if !section.info().removable => "   ".into(),
+        _ if !is_removable => "   ".into(),
         0 => "[ ]".into(),
         _ if selected == all => "[x]".fg(ACCENT),
         _ => "[-]".fg(ACCENT),
@@ -113,13 +156,13 @@ fn section_row(list: &List, section: Section) -> Line<'static> {
     Line::from(vec![
         format!(" {arrow} ").into(),
         checkbox,
-        format!(" {} ", section.info().title).bold().fg(color(section)),
+        format!(" {title} ").bold().fg(color),
         format!("({all})").dark_gray(),
     ])
 }
 
 /// `[ ] ✗ name   reason   admin`, filling the width exactly.
-fn record_row(list: &List, index: usize, elevated: bool, width: usize) -> Line<'static> {
+fn record_row(list: &List<Record>, index: usize, elevated: bool, width: usize) -> Line<'static> {
     let record = &list.records[index];
     let checkbox = match (list.is_removable(index), list.is_selected(index)) {
         (false, _) => "   ".into(),
@@ -162,7 +205,7 @@ fn color(section: Section) -> Color {
 pub fn draw_question(
     frame: &mut Frame,
     area: Rect,
-    list: &List,
+    list: &List<Record>,
     mode: Mode,
     elevated: bool,
 ) -> bool {
