@@ -1,6 +1,4 @@
-//! Windows API access. Every `unsafe` block of the crate lives here and in `registry`.
-
-pub mod registry;
+//! Windows API access. Every `unsafe` block for Windows is here and in `registry`.
 
 use std::{
     ffi::{c_void, OsStr, OsString},
@@ -55,26 +53,12 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::SW_SHOWNORMAL,
 };
 
-use crate::format;
+use crate::{delete::Links, drive::Drive, format};
 
-/// A mounted local disk.
-#[derive(Debug, Clone)]
-pub struct Drive {
-    /// Root path, for example `C:\`.
-    pub root: String,
-    pub label: String,
-    pub filesystem: String,
-    pub total: u64,
-    pub free: u64,
-}
-
-impl Drive {
-    pub fn used_ratio(&self) -> f64 {
-        if self.total == 0 {
-            return 0.0;
-        }
-        self.total.saturating_sub(self.free) as f64 / self.total as f64
-    }
+/// Whether Windows itself is on this drive.
+pub fn is_system_drive(drive: &Drive) -> bool {
+    let system = std::env::var("SystemDrive").unwrap_or_default();
+    Path::new(&drive.root).starts_with(format!("{system}\\"))
 }
 
 /// Lists fixed drives, leaving out any that cannot be queried (locked, unformatted).
@@ -153,14 +137,6 @@ pub fn final_path(file: &File) -> io::Result<PathBuf> {
             _ => buffer.resize(length + 1, 0),
         }
     }
-}
-
-/// The names (hard links) that share one file.
-#[derive(Debug, Clone, Copy)]
-pub struct Links {
-    pub count: u32,
-    /// The same for all links of a file, unique within a drive.
-    pub file_id: u64,
 }
 
 pub fn links(file: &File) -> io::Result<Links> {
@@ -439,7 +415,7 @@ pub fn ansi_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units[..count.max(0) as usize])
 }
 
-fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+pub(super) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 

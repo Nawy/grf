@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::win;
+use super::api;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presence {
@@ -73,7 +73,7 @@ fn look_for(text: &str) -> Presence {
         return Unknown("the drive is not connected");
     }
     // Another stick or network folder may have this letter at the moment.
-    if !win::is_fixed_drive(&format!("{drive}\\")) {
+    if !api::is_fixed_drive(&format!("{drive}\\")) {
         return Unknown("not on a built-in drive");
     }
     if is_behind_dead_link(&path) {

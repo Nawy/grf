@@ -11,11 +11,13 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use windows_sys::Win32::System::Registry::{REG_BINARY, REG_DWORD, REG_SZ};
 
+use super::{
+    records::{Contents, Record, Registry, Tool},
+    registry::{Access, Key, Value},
+};
 use crate::{
     clean::{create_checked, Log},
     delete::Mode,
-    records::{Contents, Record, Registry, Tool},
-    win::registry::{Access, Key, Value},
 };
 
 #[derive(Debug)]
@@ -76,7 +78,7 @@ pub fn run(
     if mode == Mode::Delete && !ready.is_empty() {
         let bytes = backup(ready.iter().map(|(record, _)| record));
         let path = write_backup(&log_folder.with_file_name("backups"), &bytes)?;
-        log.line(format_args!("Backup: {}\r\n", crate::format::path(&path)))?;
+        log.line(format_args!("Backup: {}\n", crate::format::path(&path)))?;
         outcome.backup = Some(path);
     }
     for (record, keys) in ready {
@@ -94,7 +96,7 @@ pub fn run(
         }
     }
     // The run is over; a missing footer changes nothing.
-    let _ = log.line(format_args!("\r\nTotal: {} entries", outcome.removed));
+    let _ = log.line(format_args!("\nTotal: {} entries", outcome.removed));
     Ok(outcome)
 }
 

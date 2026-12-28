@@ -1,5 +1,3 @@
-mod common;
-
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -7,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{age, junction, Fixture};
+use crate::common::{age, junction, Fixture};
 use grf::{
     rules::Category,
     scan::{resolve, Batch, Scan},

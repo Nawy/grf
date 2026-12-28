@@ -1,11 +1,10 @@
 //! Judging app records, in a registry that only exists for the test.
-mod common;
 
-use common::{key, Fixture};
-use grf::{
+use crate::common::{key, Fixture};
+use grf::windows::{
     apps,
     records::{Registry, Section},
-    win::registry::Value,
+    registry::Value,
 };
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";

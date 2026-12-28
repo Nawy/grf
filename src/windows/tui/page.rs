@@ -4,12 +4,14 @@ use std::path::PathBuf;
 
 use ratatui::crossterm::event::KeyCode;
 
-use super::review::scrolled;
 use crate::{
-    apps,
-    files::{Group, Item, State, Subject, What},
-    records::{Record, Root},
-    trash::Selection,
+    tui::review::scrolled,
+    windows::{
+        apps,
+        files::{Group, Item, State, Subject, What},
+        records::{Record, Root},
+        trash::Selection,
+    },
 };
 
 pub struct Page {

@@ -1,9 +1,8 @@
 //! The search for old files, from the scan to the list of items.
-mod common;
 
 use std::{fs, path::Path};
 
-use common::{age, junction, make_online_only, Fixture, Running};
+use crate::common::{age, junction, make_online_only, Fixture, Running};
 use grf::{
     clean::{run, Log, Progress, Summary},
     delete::Mode,

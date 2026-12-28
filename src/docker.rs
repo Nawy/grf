@@ -12,7 +12,7 @@ pub use grf_docker::{Docker, Error, Item, Kind};
 use crate::{
     clean::{Log, Progress},
     delete::Mode,
-    records::one_line,
+    format::one_line,
     rules::RiskLevel,
 };
 
@@ -129,7 +129,7 @@ pub fn run(
     }
     // The run is over; a missing footer changes nothing.
     let _ = log.line(format_args!(
-        "\r\nTotal: {} items, about {} bytes freed",
+        "\nTotal: {} items, about {} bytes freed",
         outcome.removed, outcome.bytes
     ));
     Ok(outcome)

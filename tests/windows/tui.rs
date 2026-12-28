@@ -1,17 +1,16 @@
 //! Drives the interface with key presses and looks at the rendered text.
-mod common;
 
 use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
 
-use common::Fixture;
+use crate::common::Fixture;
+use grf::windows::api;
 use grf::{
     delete::Mode,
     rules::{RuleSet, DAY},
     tui::{draw, App, Choice, Screen, Search},
-    win,
 };
 use ratatui::{
     backend::TestBackend,
@@ -58,7 +57,7 @@ fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
 #[test]
 fn start_offers_garbage_and_old_files_with_a_year() {
     let mut app = app(Mode::Delete);
-    let year = win::current_year();
+    let year = api::current_year();
     assert_shows(&screen(&mut app), &["▸ Garbage files", "Old files", "Safe items"]);
     press(&mut app, KeyCode::Left);
     assert_eq!(app.year, year, "the year only matters for old files");
@@ -86,7 +85,7 @@ fn start_offers_garbage_and_old_files_with_a_year() {
 fn a_target_skips_the_drive_list_and_the_year_filters() {
     // Fixtures lie inside this project, so the real rules would refuse them.
     fn rules(_: Search, year: u16) -> RuleSet {
-        RuleSet::old_files("?:/**/fixture-*", win::year_start(year))
+        RuleSet::old_files("?:/**/fixture-*", api::year_start(year))
     }
     let fixture = Fixture::new();
     fixture.file("ancient.txt", 10, 2000);
@@ -434,7 +433,7 @@ fn old_files_are_listed_oldest_first_and_fade_from_red_to_gray() {
     assert_eq!(ancient, 180);
     assert!(ancient > middle && middle > recent && (0..5).contains(&recent));
 
-    let date = win::date(win::now() - 2000 * DAY);
+    let date = api::date(api::now() - 2000 * DAY);
     assert_shows(&line(rows[0]), &["[ ]", &date, "1.00 KB"]);
     assert_shows(&screen(&mut app), &["1 file in active projects", "Selected 0 B"]);
 

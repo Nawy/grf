@@ -1,11 +1,9 @@
-mod common;
-
 use std::{
     path::Path,
     process::{Command, Output, Stdio},
 };
 
-use common::Fixture;
+use crate::common::Fixture;
 
 fn grf(args: &[&str]) -> Output {
     // Logs of the binary under test stay inside the target folder too.

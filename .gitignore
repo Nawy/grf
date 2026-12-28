@@ -1,3 +1,6 @@
 /target
 /.backlog
 /docs
+/.claude/skills
+.mrdy-okf/
+.DS_Store

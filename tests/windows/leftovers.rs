@@ -1,11 +1,10 @@
 //! Finding dead entries, in a registry that only exists for the test.
-mod common;
 
-use common::{junction, key, Fixture};
-use grf::{
+use crate::common::{junction, key, Fixture};
+use grf::windows::{
     leftovers,
     records::{Registry, Section},
-    win::registry::Value,
+    registry::Value,
 };
 
 const CURRENT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";

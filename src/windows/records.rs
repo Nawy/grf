@@ -4,10 +4,11 @@ use std::{fmt, io};
 
 use anyhow::Result;
 
-use crate::{
+use super::{
     apps, leftovers,
-    win::registry::{Access, Key, Value},
+    registry::{Access, Key, Value},
 };
+use crate::format::one_line;
 
 /// The two trees that hold settings of programs. Tests use trees of their own.
 #[derive(Debug)]
@@ -251,11 +252,6 @@ pub fn sort(records: &mut [Record]) {
     records.sort_by_cached_key(|record| {
         (record.section, record.name.to_lowercase(), record.place.to_string())
     });
-}
-
-/// Line breaks would garble a list, and other control characters the terminal.
-pub fn one_line(text: &str) -> String {
-    text.replace(char::is_control, " ")
 }
 
 #[cfg(test)]

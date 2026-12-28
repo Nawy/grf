@@ -3,12 +3,10 @@
 mod app;
 mod docker;
 mod docker_view;
-mod list;
-mod list_view;
-mod page;
-mod page_view;
-mod review;
-mod view;
+pub(crate) mod list;
+pub(crate) mod list_view;
+pub(crate) mod review;
+pub(crate) mod view;
 
 use std::{
     io::{stdin, stdout, IsTerminal},
@@ -22,11 +20,15 @@ use ratatui::{
     DefaultTerminal,
 };
 
-pub use app::{App, Choice, Screen, Search};
+pub use app::{App, Choice, MenuItem, Screen, Search, Start};
 pub use docker::DockerScreen;
 pub use view::draw;
 
-use crate::{delete::Mode, files::Subject, records::Tool, report};
+use crate::{
+    delete::Mode,
+    platform::{text, tui::AppTool},
+    report,
+};
 
 const FRAME: Duration = Duration::from_millis(33);
 const IDLE: Duration = Duration::from_secs(1);
@@ -38,17 +40,10 @@ pub fn run(target: Option<PathBuf>, mode: Mode) -> Result<()> {
     run_app(app)
 }
 
-/// Starts with the list of apps or registry entries.
-pub fn run_list(tool: Tool, mode: Mode) -> Result<()> {
+/// Starts with one of the tools for apps.
+pub fn run_apps(tool: AppTool, mode: Mode) -> Result<()> {
     let mut app = App::new(mode, Search::rules);
-    app.list(tool);
-    run_app(app)
-}
-
-/// Starts with the files of apps that are gone.
-pub fn run_leftovers(mode: Mode) -> Result<()> {
-    let mut app = App::new(mode, Search::rules);
-    app.look(Subject::Leftovers, false);
+    app.open(tool);
     run_app(app)
 }
 
@@ -61,7 +56,7 @@ pub fn run_docker(mode: Mode) -> Result<()> {
 
 fn run_app(mut app: App) -> Result<()> {
     if !stdin().is_terminal() || !stdout().is_terminal() {
-        bail!("the interactive screen needs a terminal; try `grf scan`, `grf clean`, `grf apps --list`, `grf leftovers --list`, `grf registry --list` or `grf docker --list`");
+        bail!("the interactive screen needs a terminal; try {}", text::WITHOUT_SCREEN);
     }
     // Also restores the terminal if anything panics.
     let mut terminal = ratatui::try_init()?;
@@ -71,11 +66,8 @@ fn run_app(mut app: App) -> Result<()> {
     if let Screen::Done(summary) = &app.screen {
         report::summary(summary, app.elevated, &mut stdout())?;
     }
-    if let Screen::Removed { outcome: Ok(outcome), .. } = &app.screen {
-        report::outcome_lines(outcome, app.elevated).iter().for_each(|line| println!("{line}"));
-    }
-    if let Screen::Trashed { outcome: Ok(outcome), .. } = &app.screen {
-        report::trash_lines(outcome, app.elevated).iter().for_each(|line| println!("{line}"));
+    if let Screen::Apps(screen) = &app.screen {
+        screen.outcome(app.elevated).iter().for_each(|line| println!("{line}"));
     }
     if let Screen::Docker(DockerScreen::Removed(Ok(outcome))) = &app.screen {
         report::docker_lines(outcome).iter().for_each(|line| println!("{line}"));
@@ -95,7 +87,7 @@ fn run_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         // Handle everything that piled up before drawing again.
         while !app.quit && event::poll(patience)? {
             if let Event::Key(key) = event::read()? {
-                // Windows also reports key releases.
+                // Some terminals also report key releases.
                 if key.kind != KeyEventKind::Release {
                     app.key(key);
                 }

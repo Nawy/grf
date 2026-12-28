@@ -7,11 +7,11 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::{
-    format,
+use super::{
     program::{self, Presence},
     records::{sort, Contents, Place, Record, Registry, Root, Section},
 };
+use crate::format;
 
 const UNINSTALL: [(Root, &str); 3] = [
     (Root::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -284,7 +284,7 @@ mod tests {
                 reason: String::new(),
                 place: Place { root: Root::User, key: r"Uninstall\app".to_owned(), value: None },
                 contents: Contents {
-                    values: vec![crate::win::registry::Value::text("UninstallString", line)],
+                    values: vec![crate::windows::registry::Value::text("UninstallString", line)],
                     keys: Vec::new(),
                 },
             })

@@ -1,11 +1,9 @@
-mod common;
-
 use std::{
     fs::{self, File},
     path::Path,
 };
 
-use common::{junction, Fixture, Running};
+use crate::common::{junction, Fixture, Running};
 use grf::{
     delete::{self, Mode, Refusal},
     scan::Stamp,
@@ -140,9 +138,9 @@ fn each_kind_of_item_is_only_deleted_as_such() {
 fn a_running_program_is_in_use() {
     let fixture = Fixture::new();
     let program = fixture.program("app.exe");
-    assert_eq!(delete::is_in_use(&program), Some(false));
+    assert_eq!(grf::windows::delete::is_in_use(&program), Some(false));
     let running = Running::start(&program);
-    assert_eq!(delete::is_in_use(&program), Some(true));
+    assert_eq!(grf::windows::delete::is_in_use(&program), Some(true));
     assert!(matches!(delete_as_is(&program, Mode::Delete), Err(Refusal::InUse)));
     drop(running);
     assert!(program.exists());

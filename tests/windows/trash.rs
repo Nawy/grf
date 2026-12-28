@@ -1,12 +1,11 @@
 //! Moving files of apps away. The Recycle Bin is a stand-in.
-mod common;
 
 use std::{fs, io, path::Path};
 
-use common::{fake_recycle, junction, key, Fixture, Running};
-use grf::{
+use crate::common::{fake_recycle, junction, key, Fixture, Running};
+use grf::delete::Mode;
+use grf::windows::{
     apps,
-    delete::Mode,
     files::{find, Group, Item, Places, Subject},
     records::Registry,
     trash::{move_away, run, Outcome, Selection},
@@ -190,6 +189,6 @@ fn a_move_that_fails_late_is_reported_with_the_way_back() {
     let declined = |_: &Path| Err(io::Error::other("declined"));
     let outcome = run(registry, places, subject, selection, Mode::Delete, &logs, declined).unwrap();
     assert_eq!((outcome.moved, outcome.without_record), (0, 1));
-    let text = grf::report::trash_lines(&outcome, false).join("\n");
+    let text = grf::windows::report::trash_lines(&outcome, false).join("\n");
     assert!(text.contains("brings the entry back") && text.contains(".reg"), "{text}");
 }

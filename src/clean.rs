@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fmt,
+    fmt,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -15,12 +15,12 @@ use std::{
 use anyhow::{ensure, Context, Result};
 
 use crate::{
-    delete::{self, Mode, Refusal},
+    delete::{self, Links, Mode, Refusal},
     format,
+    platform::{self, api, in_use::InUse},
     rules::{Category, CATEGORIES},
-    scan::{self, Stamp},
+    scan::Stamp,
     tree::{NodeId, Step, Tally, Tree},
-    win::{self, Links},
 };
 
 /// Shared with the thread that shows progress.
@@ -53,16 +53,16 @@ pub struct Summary {
 /// Deletes everything selected in `tree`. One bad file never stops the run; only
 /// cancelling or a log that can no longer be written does.
 pub fn run(tree: Tree, mode: Mode, log: Log, progress: &Progress) -> Summary {
-    run_with(tree, mode, log, progress, win::update_service_running)
+    run_with(tree, mode, log, progress, Category::busy)
 }
 
-/// [`run`] with a replaceable check for Windows Update.
+/// [`run`] with a replaceable check for what keeps a whole category from going.
 pub fn run_with(
     mut tree: Tree,
     mode: Mode,
     log: Log,
     progress: &Progress,
-    update_running: fn() -> bool,
+    busy: fn(Category) -> Option<Refusal>,
 ) -> Summary {
     let mut run = Run {
         mode,
@@ -71,10 +71,11 @@ pub fn run_with(
         removed: Tally::default(),
         kept: BTreeMap::new(),
         links_seen: HashMap::new(),
+        in_use: InUse::default(),
     };
     let result = CATEGORIES.iter().try_for_each(|info| {
         // Right before each category, because earlier ones may have taken a while.
-        run.keep_busy_parts(&mut tree, info.category, update_running)?;
+        run.keep_busy_parts(&mut tree, info.category, busy)?;
         tree.steps_in(info.category as NodeId).try_for_each(|step| run.step(step))
     });
 
@@ -117,6 +118,7 @@ struct Run<'a> {
     kept: BTreeMap<&'static str, u64>,
     /// In a dry run links stay, so this counts how many would be gone, by file.
     links_seen: HashMap<u64, u32>,
+    in_use: InUse,
 }
 
 impl Run<'_> {
@@ -148,13 +150,11 @@ impl Run<'_> {
         if let Ok(mut current) = self.progress.current.try_lock() {
             path.clone_into(&mut current);
         }
-        let result = delete::file(path, stamp, self.mode).map(|links| {
-            if self.is_last_link(links) {
-                stamp.size
-            } else {
-                0
-            }
-        });
+        let result = match self.in_use.has(path) {
+            true => Err(Refusal::InUse),
+            false => delete::file(path, stamp, self.mode),
+        };
+        let result = result.map(|links| if self.is_last_link(links) { stamp.size } else { 0 });
         match &result {
             Ok(freed) => self.removed += Tally { files: 1, bytes: *freed },
             Err(refusal) => self.keep(refusal, 1),
@@ -191,17 +191,13 @@ impl Run<'_> {
         &mut self,
         tree: &mut Tree,
         category: Category,
-        update_running: fn() -> bool,
+        why_busy: fn(Category) -> Option<Refusal>,
     ) -> Result<(), Stop> {
         let mut busy = Vec::new();
-        if category == Category::UpdateDownloads
-            && tree.category_selected(category).files > 0
-            && update_running()
-        {
-            busy.push((Refusal::UpdateRunning, category as NodeId));
-        }
-        // Also those without any files to offer: their empty folders would go.
         if tree.category_selected(category).files > 0 {
+            self.in_use = InUse::now();
+            busy.extend(why_busy(category).map(|refusal| (refusal, category as NodeId)));
+            // Also those without any files to offer: their empty folders would go.
             for (node, folder) in tree.programs(category) {
                 let is_affected =
                     tree.selected_in(node).files > 0 || tree.total_in(node).files == 0;
@@ -228,28 +224,8 @@ impl Run<'_> {
     /// only one file is in use, and not necessarily one that the scan offered, so this
     /// looks at everything on disk. Removing the rest would break the program.
     fn is_program_running(&self, folder: &Path) -> Result<bool, Stop> {
-        any_in_use_below(folder, || self.check_cancelled())
+        self.in_use.any_below(folder, || self.check_cancelled())
     }
-}
-
-/// Whether any program uses a file in this folder. `check` can end the search early.
-pub fn any_in_use_below<E>(folder: &Path, check: impl Fn() -> Result<(), E>) -> Result<bool, E> {
-    let mut pending = vec![folder.to_owned()];
-    let mut unclear = Vec::new();
-    while let Some(folder) = pending.pop() {
-        let Ok(listing) = scan::list(&folder) else { continue };
-        for file in listing.files {
-            check()?;
-            let path = folder.join(file.name);
-            match delete::is_in_use(&path) {
-                Some(true) => return Ok(true),
-                Some(false) => {}
-                None => unclear.push(path),
-            }
-        }
-        pending.extend(listing.folders.into_iter().map(|entry| folder.join(entry.name)));
-    }
-    Ok(win::any_in_use(&unclear))
 }
 
 /// Plain-text record of every outcome. Each line is written through immediately,
@@ -263,12 +239,12 @@ pub struct Log {
 }
 
 impl Log {
-    /// `%LOCALAPPDATA%\grf\logs`, as a real path.
+    /// The usual folder for logs on this system, as a real path.
     pub fn default_folder() -> Result<PathBuf> {
-        let base = env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
+        let (base, below) = platform::log_folder().context("there is no folder for logs")?;
         let base = fs::canonicalize(&base)
-            .with_context(|| format!("cannot open {}", base.to_string_lossy()))?;
-        Ok(base.join(r"grf\logs"))
+            .with_context(|| format!("cannot open {}", format::path(&base)))?;
+        Ok(base.join(below))
     }
 
     /// Creates a new log. `folder` must be a real path: if it turns out to be a link,
@@ -276,7 +252,7 @@ impl Log {
     pub fn create_in(folder: &Path, target: &Path, mode: Mode) -> Result<Log> {
         let create = || -> Result<Log> {
             let (path, file) = create_checked(folder, "cleanup", "log")?;
-            let (date, time) = win::local_time();
+            let (date, time) = api::local_time();
             let note = if mode == Mode::DryRun { "  (dry run, nothing is deleted)" } else { "" };
             let target = format::path(target);
             let title = format!("grf {}  {date} {time}  {target}{note}", env!("CARGO_PKG_VERSION"));
@@ -304,10 +280,10 @@ impl Log {
     fn file(&mut self, path: &Path, size: u64, result: &Result<u64, Refusal>) -> io::Result<()> {
         let folder = path.parent().unwrap_or(path);
         if folder != self.folder {
-            self.line(format_args!("\r\n{}", format::path(folder)))?;
+            self.line(format_args!("\n{}", format::path(folder)))?;
             self.folder = folder.to_owned();
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = format::one_line(&path.file_name().unwrap_or_default().to_string_lossy());
         match result {
             Ok(freed) => {
                 let verb = if self.mode == Mode::DryRun { "would delete" } else { "deleted" };
@@ -327,7 +303,7 @@ impl Log {
 
     fn footer(&mut self, summary: &Summary) -> io::Result<()> {
         self.line(format_args!(
-            "\r\nTotal: {} files, {} bytes freed",
+            "\nTotal: {} files, {} bytes freed",
             summary.removed.files, summary.removed.bytes
         ))?;
         for (reason, count) in &summary.kept {
@@ -340,7 +316,8 @@ impl Log {
     }
 
     pub fn line(&mut self, text: std::fmt::Arguments) -> io::Result<()> {
-        self.file.write_all(format!("{text}\r\n").as_bytes())
+        let text = format!("{text}\n").replace('\n', platform::LINE_END);
+        self.file.write_all(text.as_bytes())
     }
 }
 
@@ -348,10 +325,10 @@ impl Log {
 pub fn create_checked(folder: &Path, name: &str, extension: &str) -> Result<(PathBuf, File)> {
     fs::create_dir_all(folder)?;
     ensure!(fs::canonicalize(folder)? == folder, "the folder is a link");
-    let (date, time) = win::local_time();
+    let (date, time) = api::local_time();
     let stem = format!("{name}_{date}_{}", time.replace(':', "-"));
     let (path, file) = create_unique(folder, &stem, extension)?;
-    ensure!(win::final_path(&file)? == path, "the folder was replaced by a link");
+    ensure!(api::final_path(&file)? == path, "the folder was replaced by a link");
     Ok((path, file))
 }
 

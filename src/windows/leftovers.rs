@@ -7,11 +7,11 @@ use std::{io, path::Path};
 
 use anyhow::{Context, Result};
 
-use crate::{
-    format,
+use super::{
     program::{self, Presence},
     records::{sort, Contents, Place, Record, Registry, Root, Section},
 };
+use crate::format;
 
 const BOTH: [Root; 2] = [Root::Machine, Root::User];
 const CLASSES: &str = r"SOFTWARE\Classes";
@@ -160,7 +160,7 @@ impl Search<'_> {
 
 /// Whether to look at a key in the list of classes at all: reading everything in there
 /// would take long, and most of it is not about opening files.
-fn is_file_type(classes: &crate::win::registry::Key, name: &str) -> bool {
+fn is_file_type(classes: &super::registry::Key, name: &str) -> bool {
     // Many programs add their menu entries to these, for all files or folders.
     const SHARED: [&str; 13] = [
         "*",

@@ -13,11 +13,13 @@ use std::{
 use anyhow::Result;
 use rayon::prelude::*;
 
+use super::{
+    api, apps, gate, leftovers, program,
+    records::{Place, Record, Registry, Root, Section},
+};
 use crate::{
-    apps, format, gate, leftovers, program,
-    records::{one_line, Place, Record, Registry, Root, Section},
+    format::{self, one_line},
     rules::DAY,
-    win,
 };
 
 /// Folders that nobody used for this long may be shown even if no app is known.
@@ -211,7 +213,7 @@ pub fn find(registry: &Registry, places: &Places, subject: &Subject) -> Result<V
         item.size = measure(&item.path);
     });
     if matches!(subject, Subject::Leftovers) {
-        let recent = win::now().saturating_sub(IDLE_DAYS * DAY);
+        let recent = api::now().saturating_sub(IDLE_DAYS * DAY);
         let is_recent = |group: &Group| group.items.iter().any(|item| item.size.newest >= recent);
         groups.retain(|group| {
             group.state != State::Unknown
@@ -289,7 +291,7 @@ fn read_shortcuts(places: &Places) -> Vec<(PathBuf, String)> {
                     String::from_utf16_lossy(&units.collect::<Vec<_>>())
                 };
                 let odd = wide(bytes.get(1..).unwrap_or_default());
-                let text = [win::ansi_text(&bytes), wide(&bytes), odd].join("\n");
+                let text = [api::ansi_text(&bytes), wide(&bytes), odd].join("\n");
                 all.push((file, text.to_lowercase()));
             }
         }
@@ -1120,7 +1122,7 @@ impl Size {
         if self.files == 0 {
             return "empty".to_owned();
         }
-        win::date(self.newest)
+        api::date(self.newest)
     }
 }
 

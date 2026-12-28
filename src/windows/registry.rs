@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_OPEN_LINK, REG_SZ,
 };
 
-use super::wide;
+use super::api::wide;
 
 /// Longest names that Windows allows, plus the final NUL.
 const MAX_KEY_NAME: usize = 256;

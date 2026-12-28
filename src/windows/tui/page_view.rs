@@ -9,15 +9,16 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{
-    page::{is_restricted, Ask, Page, Row},
-    view::{draw_dialog, pad_end, truncate_middle, ACCENT, CURSOR},
-};
+use super::page::{is_restricted, Ask, Page, Row};
 use crate::{
     delete::Mode,
-    files::{Item, State, Subject, What},
-    format, report,
-    trash::{Outcome, Selection},
+    format,
+    tui::view::{draw_dialog, pad_end, truncate_middle, ACCENT, CURSOR},
+    windows::{
+        files::{Item, State, Subject, What},
+        report,
+        trash::{Outcome, Selection},
+    },
 };
 
 pub fn draw_page(frame: &mut Frame, area: Rect, page: &mut Page, elevated: bool) {

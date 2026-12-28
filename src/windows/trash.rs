@@ -15,14 +15,15 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-use crate::{
-    clean::{any_in_use_below, Log},
-    delete::{self, Mode},
+use super::{
+    api,
     files::{self, Item, Places, Subject, What},
-    format, gate,
+    gate,
+    in_use::InUse,
     records::{Record, Registry, Tool},
-    remove, win,
+    remove,
 };
+use crate::{clean::Log, delete::Mode, format};
 
 /// What the user chose on the page of files.
 #[derive(Debug, Clone, Default)]
@@ -138,7 +139,7 @@ pub fn run(
         }
     }
     // The run is over; a missing footer changes nothing.
-    let _ = log.line(format_args!("\r\nTotal: {} items", outcome.moved));
+    let _ = log.line(format_args!("\nTotal: {} items", outcome.moved));
     Ok(outcome)
 }
 
@@ -194,10 +195,11 @@ pub fn move_away(
     }
     drop(itself);
     let is_used = if metadata.is_dir() {
-        let Ok(used) = any_in_use_below(path, || Ok::<(), Infallible>(()));
+        let Ok(used) = InUse::now().any_below(path, || Ok::<(), Infallible>(()));
         used
     } else {
-        delete::is_in_use(path).unwrap_or_else(|| win::any_in_use(std::slice::from_ref(path)))
+        super::delete::is_in_use(path)
+            .unwrap_or_else(|| api::any_in_use(std::slice::from_ref(path)))
     };
     if is_used {
         return Err(RUNNING.into());
@@ -227,6 +229,6 @@ fn hold_parents(path: &Path) -> Result<Vec<File>, Problem> {
 }
 
 fn is_at(file: &File, path: &Path) -> io::Result<bool> {
-    let actual = win::final_path(file)?;
+    let actual = api::final_path(file)?;
     Ok(format::path(&actual).to_lowercase() == format::path(path).to_lowercase())
 }

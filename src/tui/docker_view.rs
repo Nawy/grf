@@ -38,7 +38,7 @@ pub fn draw_docker(frame: &mut Frame, area: Rect, screen: &mut DockerScreen, mod
         DockerScreen::List(list) => {
             draw_items(frame, area, list);
             // Docker does not care about administrator rights, so no offer to get them.
-            list_keys(&[], true)
+            list_keys(&[])
         }
         DockerScreen::Question(question) => {
             draw_items(frame, area, &mut question.list);

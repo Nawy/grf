@@ -9,22 +9,18 @@ use crate::{
     clean::Log,
     delete::Mode,
     docker::{self, Docker},
-    files::{self, Places, Subject},
     headless,
-    records::{Registry, Tool},
+    platform::{self, api, text},
     report,
     rules::{RiskLevel, RuleSet},
-    scan, tui, win,
+    scan, tui,
 };
 
-/// Get rid of it: a fast, safety-first disk cleaner for Windows.
 #[derive(Debug, Parser)]
-#[command(version, max_term_width = 90, args_conflicts_with_subcommands = true)]
-#[command(
-    after_help = "Run grf without arguments to look for garbage, old files, broken apps, files of removed apps, dead registry entries or what Docker does not use, and clean up."
-)]
+#[command(version, about = text::ABOUT, after_help = text::AFTER_HELP)]
+#[command(max_term_width = 90, args_conflicts_with_subcommands = true)]
 pub struct Cli {
-    /// Drive or folder to search, such as C: or D:\Projects
+    #[arg(help = text::TARGET_HELP)]
     target: Option<String>,
     /// Go through all steps, but keep every file
     #[arg(short = 'n', long)]
@@ -37,8 +33,7 @@ pub struct Cli {
 enum Command {
     /// Report what could be removed, without changing anything
     Scan {
-        /// Drive or folder, such as C: or D:\Projects
-        #[arg(default_value = "C:")]
+        #[arg(help = text::TARGET_HELP, default_value = text::DEFAULT_TARGET)]
         target: String,
         /// Print the result as JSON
         #[arg(long)]
@@ -46,12 +41,8 @@ enum Command {
     },
     /// Remove files without the interactive screen
     Clean(CleanArgs),
-    /// Show installed apps, find broken ones and take them off the list of Windows
-    Apps(ListArgs),
-    /// Find registry entries of programs that no longer exist
-    Registry(ListArgs),
-    /// Find files that apps left behind, grouped by app
-    Leftovers(ListArgs),
+    #[command(flatten)]
+    Apps(platform::cli::Command),
     /// Find images, build cache and more that Docker keeps without need
     Docker(ListArgs),
     /// List local drives and their free space
@@ -59,19 +50,18 @@ enum Command {
 }
 
 #[derive(Debug, Args)]
-struct ListArgs {
+pub struct ListArgs {
     /// Print the list instead of opening the interactive screen
     #[arg(long, conflicts_with = "dry_run")]
-    list: bool,
-    /// Go through all steps, but keep every entry
+    pub list: bool,
+    /// Go through all steps, but keep everything
     #[arg(short = 'n', long)]
-    dry_run: bool,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
 struct CleanArgs {
-    /// Drive or folder, such as C: or D:\Projects
-    #[arg(default_value = "C:")]
+    #[arg(help = text::TARGET_HELP, default_value = text::DEFAULT_TARGET)]
     target: String,
     /// Highest risk level to remove; files that need a review are never included
     #[arg(long, value_enum, default_value_t = Level::Safe)]
@@ -109,16 +99,7 @@ impl Cli {
                 }
             }
             Command::Clean(args) => clean(args, &mut out)?,
-            Command::Apps(args) => list(Tool::Apps, args, &mut out)?,
-            Command::Registry(args) => list(Tool::Registry, args, &mut out)?,
-            Command::Leftovers(args) => {
-                if !args.list {
-                    return tui::run_leftovers(mode(args.dry_run));
-                }
-                let registry = Registry::of_this_pc();
-                let groups = files::find(&registry, &Places::of_this_pc(), &Subject::Leftovers)?;
-                report::groups(&groups, &mut out)?;
-            }
+            Command::Apps(command) => command.run(&mut out)?,
             Command::Docker(args) => {
                 if !args.list {
                     return tui::run_docker(mode(args.dry_run));
@@ -126,17 +107,10 @@ impl Cli {
                 let docker = Docker::local()?;
                 report::docker(docker.version(), &docker::find(&docker)?, &mut out)?;
             }
-            Command::Drives => report::drives(&win::drives(), &mut out)?,
+            Command::Drives => report::drives(&api::drives(), &mut out)?,
         }
         Ok(out.flush()?)
     }
-}
-
-fn list(tool: Tool, args: ListArgs, out: &mut impl Write) -> Result<()> {
-    if args.list {
-        return report::records(&tool.find(&Registry::of_this_pc())?, out);
-    }
-    tui::run_list(tool, mode(args.dry_run))
 }
 
 fn clean(args: CleanArgs, out: &mut (impl Write + IsTerminal)) -> Result<()> {
@@ -165,14 +139,14 @@ fn clean(args: CleanArgs, out: &mut (impl Write + IsTerminal)) -> Result<()> {
 
     let log = Log::create_in(&Log::default_folder()?, tree.root(), mode)?;
     let summary = headless::clean(tree, mode, log);
-    report::summary(&summary, win::is_elevated(), out)?;
+    report::summary(&summary, api::is_elevated(), out)?;
     if summary.stopped.is_some() {
         bail!("not everything was cleaned");
     }
     Ok(())
 }
 
-fn mode(dry_run: bool) -> Mode {
+pub fn mode(dry_run: bool) -> Mode {
     if dry_run {
         Mode::DryRun
     } else {

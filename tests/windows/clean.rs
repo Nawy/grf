@@ -1,5 +1,3 @@
-mod common;
-
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -7,11 +5,12 @@ use std::{
     sync::atomic::Ordering::Relaxed,
 };
 
-use common::{age, junction, Fixture, Running};
+use crate::common::{age, junction, Fixture, Running};
 use grf::{
     clean::{run, run_with, Log, Progress, Summary},
-    delete::Mode,
+    delete::{Mode, Refusal},
     headless,
+    rules::Category,
     tree::{Tally, Tree},
 };
 
@@ -181,7 +180,11 @@ fn update_downloads_stay_when_the_service_started() {
         disk.file(r"Windows\SoftwareDistribution\Download\a.cab", 10, 5);
         let setup = Setup::all_of(disk, PathBuf::new());
         let log = Log::create_in(&setup.logs.root, &setup.disk.root, Mode::Delete).unwrap();
-        let check: fn() -> bool = if running { || true } else { || false };
+        let check: fn(Category) -> Option<Refusal> = if running {
+            |category| (category == Category::UpdateDownloads).then_some(Refusal::Busy("updating"))
+        } else {
+            |_| None
+        };
         let summary = run_with(setup.tree, Mode::Delete, log, &Progress::default(), check);
         assert_eq!(summary.removed.files, expected);
     }

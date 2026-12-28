@@ -1,9 +1,8 @@
-//! A list of things to remove, such as registry entries: folding and selecting.
+//! A list of things to remove, such as apps: folding and selecting.
 
 use ratatui::crossterm::event::KeyCode;
 
 use super::review::scrolled;
-use crate::records::{Record, Root, Section, Tool};
 
 /// Something in a list.
 pub trait Entry {
@@ -17,24 +16,6 @@ pub trait Entry {
     }
     fn starts_folded(_: Self::Section) -> bool {
         false
-    }
-}
-
-impl Entry for Record {
-    type Section = Section;
-    type Tool = Tool;
-
-    fn section(&self) -> Section {
-        self.section
-    }
-
-    fn is_removable(&self) -> bool {
-        self.section.info().removable
-    }
-
-    fn starts_folded(section: Section) -> bool {
-        // Hundreds of harmless names would bury everything else.
-        section == Section::History
     }
 }
 
@@ -194,12 +175,5 @@ impl<T: Entry> List<T> {
             }
         }
         self.move_to(self.cursor);
-    }
-}
-
-impl List<Record> {
-    /// Selected ones that only an administrator can remove.
-    pub fn restricted(&self) -> usize {
-        self.selected().filter(|record| record.place.root == Root::Machine).count()
     }
 }

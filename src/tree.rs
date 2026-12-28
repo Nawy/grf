@@ -587,11 +587,23 @@ mod tests {
     use super::*;
     use crate::scan::FoundFile;
 
+    /// Any category that is selected from the start and keeps its folder.
+    const SAFE: Category = CATEGORIES[0].category;
+
+    /// A path as the scanner reports it on this system.
+    fn at(path: &str) -> String {
+        if cfg!(windows) {
+            format!(r"\\?\C:{}", path.replace('/', r"\"))
+        } else {
+            path.to_owned()
+        }
+    }
+
     impl Tree {
         fn folder_id(&self, category: Category, path: &str) -> NodeId {
             (0..self.nodes.len() as NodeId)
                 .filter(|&id| self.category_of(id) == category as NodeId)
-                .find(|&id| self.path(id) == Path::new(path))
+                .find(|&id| self.path(id) == Path::new(&at(path)))
                 .unwrap()
         }
     }
@@ -605,18 +617,18 @@ mod tests {
                 stamp: Stamp { size, created: 0, modified: 0 },
             })
             .collect();
-        Batch { files, ..Batch::empty(folder.into(), category) }
+        Batch { files, ..Batch::empty(at(folder).into(), category) }
     }
 
     #[test]
     fn totals_propagate_to_every_ancestor() {
-        let mut tree = Tree::new(r"\\?\C:\".into());
-        tree.add(batch(Category::UserTemp, r"\\?\C:\T\a", &[("1", 10), ("2", 20)]));
-        tree.add(batch(Category::UserTemp, r"\\?\C:\T", &[("3", 5)]));
-        tree.add(batch(Category::LargeFiles, r"\\?\C:\T", &[("4", 100)]));
+        let mut tree = Tree::new(at("/").into());
+        tree.add(batch(SAFE, "/T/a", &[("1", 10), ("2", 20)]));
+        tree.add(batch(SAFE, "/T", &[("3", 5)]));
+        tree.add(batch(Category::LargeFiles, "/T", &[("4", 100)]));
         tree.finish();
 
-        assert_eq!(tree.category_total(Category::UserTemp), Tally { files: 3, bytes: 35 });
+        assert_eq!(tree.category_total(SAFE), Tally { files: 3, bytes: 35 });
         assert_eq!(tree.level_total(RiskLevel::Safe), Tally { files: 3, bytes: 35 });
         assert_eq!(tree.level_total(RiskLevel::Caution), Tally::default());
         assert_eq!(tree.level_total(RiskLevel::Review), Tally { files: 1, bytes: 100 });
@@ -629,42 +641,38 @@ mod tests {
             .map(|step| match step {
                 Step::File { path, .. } => path.display().to_string(),
                 Step::Link { path } => format!("{} (link)", path.display()),
-                Step::Folder { path } => format!("{}/", path.display()),
+                Step::Folder { path } => format!("{} (folder)", path.display()),
             })
             .collect()
     }
 
     #[test]
     fn steps_delete_files_before_their_folders() {
-        let mut tree = Tree::new(r"T:\".into());
-        let removable =
-            |folder, files| Batch { removable: true, ..batch(Category::UserTemp, folder, files) };
-        tree.add(batch(Category::UserTemp, r"T:\", &[("top", 1)]));
-        tree.add(removable(r"T:\a", &[("1", 1)]));
-        tree.add(removable(r"T:\a\empty", &[]));
-        tree.add(removable(r"T:\a\b", &[("2", 9)]));
-        tree.add(batch(Category::LargeFiles, r"T:\", &[("big", 99)]));
+        let mut tree = Tree::new(at("/").into());
+        let removable = |folder, files| Batch { removable: true, ..batch(SAFE, folder, files) };
+        tree.add(batch(SAFE, "/", &[("top", 1)]));
+        tree.add(removable("/a", &[("1", 1)]));
+        tree.add(removable("/a/empty", &[]));
+        tree.add(removable("/a/b", &[("2", 9)]));
+        tree.add(batch(Category::LargeFiles, "/", &[("big", 99)]));
         tree.finish();
         assert_eq!(
             names(&tree),
-            [r"T:\top", r"T:\a\1", r"T:\a\b\2", r"T:\a\b/", r"T:\a\empty/", r"T:\a/"],
+            ["/top", "/a/1", "/a/b/2", "/a/b (folder)", "/a/empty (folder)", "/a (folder)"].map(at),
             "large files are not selected by default, the zone folder stays"
         );
     }
 
     #[test]
     fn a_folder_with_unselected_files_stays() {
-        let mut tree = Tree::new(r"C:\".into());
-        tree.add(Batch {
-            removable: true,
-            ..batch(Category::UserTemp, r"C:\a", &[("keep", 9), ("drop", 1)])
-        });
-        tree.add(Batch { removable: true, ..batch(Category::UserTemp, r"C:\a\empty", &[]) });
+        let mut tree = Tree::new(at("/").into());
+        tree.add(Batch { removable: true, ..batch(SAFE, "/a", &[("keep", 9), ("drop", 1)]) });
+        tree.add(Batch { removable: true, ..batch(SAFE, "/a/empty", &[]) });
         tree.finish();
-        let folder = tree.folder_id(Category::UserTemp, r"C:\a");
+        let folder = tree.folder_id(SAFE, "/a");
         let keep = tree.node(folder).children[0];
         tree.select(keep, false);
-        assert_eq!(names(&tree), [r"C:\a\drop"]);
+        assert_eq!(names(&tree), [at("/a/drop")]);
         assert_eq!(tree.selected(), Tally { files: 1, bytes: 1 });
         tree.select_categories(|_| false);
         assert_eq!(names(&tree), [""; 0]);
@@ -673,12 +681,12 @@ mod tests {
 
     #[test]
     fn rows_merge_single_folders_and_hide_empty_ones() {
-        let mut tree = Tree::new(r"\\?\C:\".into());
-        let temp = Category::UserTemp;
-        tree.add(batch(temp, r"\\?\C:\U\Temp\big", &[("1", 9)]));
-        tree.add(batch(temp, r"\\?\C:\U\Temp\empty", &[]));
-        tree.add(batch(temp, r"\\?\C:\U\Temp", &[("2", 1)]));
-        tree.add(batch(Category::LargeFiles, r"\\?\C:\", &[("3", 1)]));
+        let mut tree = Tree::new(at("/").into());
+        let temp = SAFE;
+        tree.add(batch(temp, "/U/Temp/big", &[("1", 9)]));
+        tree.add(batch(temp, "/U/Temp/empty", &[]));
+        tree.add(batch(temp, "/U/Temp", &[("2", 1)]));
+        tree.add(batch(Category::LargeFiles, "/", &[("3", 1)]));
         tree.finish();
         let labels = |tree: &Tree, level| {
             let rows = tree.rows(level);
@@ -687,7 +695,7 @@ mod tests {
 
         assert_eq!(
             labels(&tree, None),
-            [(0, "Temporary files".into()), (0, "Large files".to_owned())]
+            [(0, SAFE.info().title.into()), (0, "Large files".to_owned())]
         );
         tree.set_expanded(temp as NodeId, true);
         let folder = tree.rows(None)[1];
@@ -695,8 +703,8 @@ mod tests {
         assert_eq!(
             labels(&tree, Some(RiskLevel::Safe)),
             [
-                (0, "Temporary files".into()),
-                (1, r"C:\U\Temp".into()),
+                (0, SAFE.info().title.into()),
+                (1, format::path(at("/U/Temp").as_ref()).into()),
                 (2, "big".into()),
                 (2, "2".to_owned()),
             ]
@@ -706,9 +714,9 @@ mod tests {
 
     #[test]
     fn only_safe_items_start_out_selected() {
-        let mut tree = Tree::new(r"C:\".into());
+        let mut tree = Tree::new(at("/").into());
         for info in CATEGORIES {
-            tree.add(batch(info.category, r"C:\a", &[("x", 1)]));
+            tree.add(batch(info.category, "/a", &[("x", 1)]));
         }
         for info in CATEGORIES {
             let expected = u64::from(info.level == RiskLevel::Safe);
@@ -718,12 +726,12 @@ mod tests {
 
     #[test]
     fn largest_files_have_full_paths() {
-        let mut tree = Tree::new(r"\\?\C:\".into());
-        tree.add(batch(Category::LargeFiles, r"\\?\C:\", &[("small", 1)]));
-        tree.add(batch(Category::LargeFiles, r"\\?\C:\a\b", &[("big", 9), ("mid", 5)]));
+        let mut tree = Tree::new(at("/").into());
+        tree.add(batch(Category::LargeFiles, "/", &[("small", 1)]));
+        tree.add(batch(Category::LargeFiles, "/a/b", &[("big", 9), ("mid", 5)]));
         assert_eq!(
             tree.largest_files(Category::LargeFiles, 2),
-            [(r"\\?\C:\a\b\big".into(), 9), (r"\\?\C:\a\b\mid".into(), 5)]
+            [(at("/a/b/big").into(), 9), (at("/a/b/mid").into(), 5)]
         );
     }
 }

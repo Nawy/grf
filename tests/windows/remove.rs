@@ -1,15 +1,14 @@
 //! Removing entries. Everything happens in a private registry, except for one test that
 //! imports a backup into a key of its own.
-mod common;
 
 use std::{fs, process::Command};
 
-use common::{key, Fixture};
-use grf::{
-    delete::Mode,
+use crate::common::{key, Fixture};
+use grf::delete::Mode;
+use grf::windows::{
     records::{Contents, Place, Record, Registry, Root, Section, Tool},
+    registry::{Access, Key, Value},
     remove::{self, Outcome, NO_PERMISSION},
-    win::registry::{Access, Key, Value},
 };
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -129,7 +128,7 @@ fn names_that_a_backup_cannot_hold_stay() {
 fn missing_rights_leave_a_key_whole() {
     // Everybody may read this one and only administrators may change it. The tests do
     // not run as such, and a dry run would not change it either.
-    if grf::win::is_elevated() {
+    if grf::windows::api::is_elevated() {
         return;
     }
     let real = Registry::of_this_pc();

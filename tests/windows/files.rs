@@ -1,8 +1,7 @@
 //! Connecting files to apps, with folders and a registry that only exist for the test.
-mod common;
 
-use common::{junction, key, Fixture};
-use grf::{
+use crate::common::{junction, key, Fixture};
+use grf::windows::{
     apps,
     files::{find, Group, State, Subject, What},
     records::{Record, Registry},
@@ -77,8 +76,8 @@ fn everything_of_an_app_is_found() {
     app(&fixture, &registry, "Ghost 1.2.3 (x64)", r"Programs\Ghost");
     let entry = registry.user.create(&format!(r"{UNINSTALL}\Ghost 1.2.3 (x64)")).unwrap();
     let gone = [fixture.text(r"Programs\Ghost\ghost.exe"), fixture.text(r"Programs\Ghost\un.exe")];
-    entry.set(&grf::win::registry::Value::text("DisplayIcon", &gone[0])).unwrap();
-    entry.set(&grf::win::registry::Value::text("UninstallString", &gone[1])).unwrap();
+    entry.set(&grf::windows::registry::Value::text("DisplayIcon", &gone[0])).unwrap();
+    entry.set(&grf::windows::registry::Value::text("UninstallString", &gone[1])).unwrap();
 
     let group = page(&fixture, &registry, "Ghost 1.2.3 (x64)");
     assert_eq!(group.state, State::Gone);
@@ -118,7 +117,7 @@ fn an_installed_app_only_shows_its_files() {
     std::fs::remove_dir_all(fixture.root.join(r"Programs\Fine")).unwrap();
     registry
         .user
-        .open_itself(&record.place.key, grf::win::registry::Access::Delete)
+        .open_itself(&record.place.key, grf::windows::registry::Access::Delete)
         .unwrap()
         .delete()
         .unwrap();
@@ -164,13 +163,13 @@ fn odd_app_folders_stay() {
         // Without an uninstaller that works it is broken, although its files are there.
         let entry = registry.user.create(&format!(r"{UNINSTALL}\{name}")).unwrap();
         let gone = fixture.text(r"gone\un.exe");
-        entry.set(&grf::win::registry::Value::text("UninstallString", &gone)).unwrap();
+        entry.set(&grf::windows::registry::Value::text("UninstallString", &gone)).unwrap();
         let group = page(&fixture, &registry, name);
         assert_eq!(group.items[0].what, What::Program, "{name}");
         assert_eq!(group.items[0].keep.as_deref(), keep, "{name}");
         registry
             .user
-            .open_itself(&format!(r"{UNINSTALL}\{name}"), grf::win::registry::Access::Delete)
+            .open_itself(&format!(r"{UNINSTALL}\{name}"), grf::windows::registry::Access::Delete)
             .unwrap()
             .delete()
             .unwrap();
