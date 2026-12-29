@@ -13,45 +13,49 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: Format and lint (${{ matrix.os }})
-    # Each system has code of its own.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-        shell: bash
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-
-  test:
-    name: Test (${{ matrix.name }})
+  check:
+    name: Check (${{ matrix.name }})
+    # Each system has code of its own. Lint, tests, and the oldest supported Rust
+    # share one runner per primary target to stay within hosted macOS concurrency limits.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x64, os: windows-latest }
-          - { name: Windows arm64, os: windows-11-arm }
-          - { name: macOS arm64, os: macos-latest }
-          - { name: macOS x64, os: macos-15-intel }
+          - { name: Windows x64, os: windows-latest, full: true }
+          - { name: Windows arm64, os: windows-11-arm, full: false }
+          - { name: macOS arm64, os: macos-15, full: true }
+          - { name: macOS x64, os: macos-15-intel, full: false }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install stable Rust
+        if: matrix.full
         shell: bash
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: Install stable Rust
+        if: "!matrix.full"
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --no-fail-fast
+      - name: Format check
+        if: matrix.full
+        run: cargo fmt --check
+      - name: Clippy
+        if: matrix.full
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      # The version comes from Cargo.toml, so there is only one place to change it.
+      - name: Check with rust-version
+        if: matrix.full
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --target-dir target-msrv
 
   docker-part:
     name: Docker part (Linux)
@@ -67,26 +71,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked -p grf-docker --all-targets -- -D warnings
       - run: cargo test --locked -p grf-docker --no-fail-fast
-
-  oldest-rust:
-    name: Oldest supported Rust (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The version comes from Cargo.toml, so there is only one place to change it.
-      - name: Check with rust-version
-        shell: bash
-        run: |
-          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
-          rustup toolchain install "$version" --profile minimal
-          cargo "+$version" check --locked
 
   audit:
     name: Known vulnerabilities
@@ -145,7 +129,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: arm64, os: macos-15, target: aarch64-apple-darwin }
           - { name: x64, os: macos-15-intel, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
