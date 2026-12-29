@@ -102,13 +102,10 @@ jobs:
         run: *install
 
   try-macos:
-    name: Install it like a user (${{ matrix.os }})
+    name: Install it like a user (macos-15-intel)
     needs: [version, publish]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    # Runs on Intel because GitHub's Apple Silicon runners frequently time out in queue.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     env:
       TAG: ${{ needs.version.outputs.tag }}

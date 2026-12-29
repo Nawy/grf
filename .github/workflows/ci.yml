@@ -16,15 +16,15 @@ jobs:
   check:
     name: Check (${{ matrix.name }})
     # Each system has code of its own. Lint, tests, and the oldest supported Rust
-    # share one runner per primary target to stay within hosted macOS concurrency limits.
+    # share one runner per primary target. macOS runs on Intel because GitHub's
+    # hosted Apple Silicon pool frequently times out waiting for a runner.
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: Windows x64, os: windows-latest, full: true }
           - { name: Windows arm64, os: windows-11-arm, full: false }
-          - { name: macOS arm64, os: macos-15, full: true }
-          - { name: macOS x64, os: macos-15-intel, full: false }
+          - { name: macOS, os: macos-15-intel, full: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -125,12 +125,14 @@ jobs:
 
   package-macos:
     name: Package (macOS ${{ matrix.name }})
+    # Cross-compiles arm64 on macos-15-intel because GitHub's Apple Silicon runners
+    # frequently time out waiting in queue under capacity constraints.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: arm64, os: macos-15, target: aarch64-apple-darwin }
-          - { name: x64, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { name: arm64, os: macos-15-intel, target: aarch64-apple-darwin, native: false }
+          - { name: x64, os: macos-15-intel, target: x86_64-apple-darwin, native: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -143,14 +145,23 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
       # No cache: what people download is built from nothing but this commit.
       - run: cargo build --locked --release --target "$TARGET"
-      - name: Try the program and pack it
+      - name: Stage package
         run: |
           mkdir package
           cp "target/$TARGET/release/grf" README.md package
+      - name: Try the program
+        if: matrix.native
+        run: |
           ./package/grf --version
           ./package/grf drives
           ./package/grf apps --list > /dev/null
-          tar -czf "$PACKAGE.tar.gz" -C package grf README.md
+      - name: Verify cross-compiled binary
+        if: "!matrix.native"
+        run: |
+          file package/grf
+          [ "$(lipo -archs package/grf)" = "arm64" ]
+      - name: Pack it
+        run: tar -czf "$PACKAGE.tar.gz" -C package grf README.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PACKAGE }}
